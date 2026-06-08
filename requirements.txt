@@ -1,0 +1,7 @@
+MDAnalysis
+biopython
+networkx
+numpy
+pandas
+matplotlib
+scipy
