@@ -1,0 +1,89 @@
+"""
+config.py — Centralized Configuration for IITG-PWIN
+====================================================
+
+All tunable parameters (distance cutoffs, angle thresholds, file paths,
+atom types) live here so they are easy to find and change in one place.
+"""
+
+import os
+
+# ─────────────────────────────────────────────
+# 1. FILE PATHS
+# ─────────────────────────────────────────────
+
+# Root directory of the project (wherever this config file lives)
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+
+# Default folders for input PDB files and output results
+DATA_DIR = os.path.join(PROJECT_ROOT, "data")
+OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output")
+
+# ─────────────────────────────────────────────
+# 2. HYDROGEN BOND CRITERIA
+# ─────────────────────────────────────────────
+
+# Maximum donor–acceptor distance (in Ångströms) to consider an H-bond
+HBOND_DISTANCE_CUTOFF = 3.5  # Å
+
+# Minimum Donor–Hydrogen–Acceptor angle (in degrees)
+# Only checked when hydrogen positions are available in the PDB
+HBOND_ANGLE_CUTOFF = 120.0  # degrees
+
+# ─────────────────────────────────────────────
+# 3. ATOM SELECTION
+# ─────────────────────────────────────────────
+
+# Elements that can act as hydrogen-bond donors or acceptors
+DONOR_ACCEPTOR_ELEMENTS = {"N", "O", "S"}
+
+# Residue names that represent water molecules in PDB files
+WATER_RESIDUE_NAMES = {"HOH", "WAT", "TIP3", "TIP4", "SPC"}
+
+# Common ions and small molecules to EXCLUDE when auto-detecting ligands
+# (these are not "drug-like" ligands, just crystallization artifacts)
+COMMON_IONS_AND_ARTIFACTS = {
+    "NA", "CL", "MG", "ZN", "CA", "FE", "MN", "CO", "NI", "CU",
+    "K",  "BR", "IOD", "SO4", "PO4", "GOL", "EDO", "ACE", "NME",
+    "NH2", "DMS", "BME", "MPD", "PEG", "PGE",
+}
+
+# Standard amino acid 3-letter codes (used to distinguish protein from ligand)
+STANDARD_RESIDUES = {
+    "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY",
+    "HIS", "ILE", "LEU", "LYS", "MET", "PHE", "PRO", "SER",
+    "THR", "TRP", "TYR", "VAL",
+    # Less common but still standard
+    "MSE", "SEC", "PYL",
+}
+
+# ─────────────────────────────────────────────
+# 4. VISUALIZATION SETTINGS
+# ─────────────────────────────────────────────
+
+# Colors for different node types in the PWIN graph
+NODE_COLORS = {
+    "protein": "#4A90D9",   # Steel blue
+    "water":   "#00CED1",   # Dark turquoise
+    "ligand":  "#FF6B6B",   # Coral red
+}
+
+# Node sizes for different types (protein residues are larger)
+NODE_SIZES = {
+    "protein": 300,
+    "water":   100,
+    "ligand":  400,
+}
+
+# Edge styles for different bond types
+EDGE_STYLES = {
+    "protein-water": {"color": "#888888", "style": "solid",  "width": 1.0},
+    "water-water":   {"color": "#00BFFF", "style": "dashed", "width": 0.8},
+    "ligand-water":  {"color": "#FF4500", "style": "solid",  "width": 1.5},
+}
+
+# Figure size for the output graph image (width, height in inches)
+FIGURE_SIZE = (16, 12)
+
+# DPI for the saved graph image
+FIGURE_DPI = 150
