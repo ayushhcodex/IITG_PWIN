@@ -30,6 +30,8 @@ from config import (
     EDGE_STYLES,
     FIGURE_SIZE,
     FIGURE_DPI,
+    BRIDGE_CHART_COLORS,
+    BRIDGE_CHART_SIZE,
 )
 
 
@@ -201,7 +203,7 @@ class PWINVisualizer:
     # ── PUBLIC METHOD — draw and save the graph ───────────────────────────────
 
     def draw(self, title: str = "Protein-Water Interaction Network (PWIN)",
-             output_path: str = None):
+             output_path: str = None, bridge_info: dict = None):
         """
         Render the PWIN graph and save it as a PNG file.
 
@@ -280,6 +282,49 @@ class PWINVisualizer:
             ax         = ax,
         )
 
+        # ── Highlight Bridging Waters ─────────────────────────────────────────
+        if bridge_info is not None:
+            hop1 = bridge_info.get("hop1_bridges", set())
+            hop2 = bridge_info.get("hop2_bridges", set())
+            
+            # Highlight 1-hop
+            if hop1:
+                nx.draw_networkx_nodes(
+                    self.G, pos,
+                    nodelist=list(hop1),
+                    node_color=BRIDGE_CHART_COLORS["bridge_1hop"],
+                    node_size=NODE_SIZES["water"] * 1.5,
+                    edgecolors="white",
+                    linewidths=1.0,
+                    ax=ax
+                )
+                
+                # Highlight edges connected to 1-hop waters
+                hop1_edges = [
+                    (u, v) for u, v in self.G.edges()
+                    if u in hop1 or v in hop1
+                ]
+                if hop1_edges:
+                    nx.draw_networkx_edges(
+                        self.G, pos,
+                        edgelist=hop1_edges,
+                        edge_color=BRIDGE_CHART_COLORS["bridge_1hop"],
+                        width=2.5,
+                        alpha=0.9,
+                        ax=ax
+                    )
+            # Highlight 2-hop
+            if hop2:
+                nx.draw_networkx_nodes(
+                    self.G, pos,
+                    nodelist=list(hop2),
+                    node_color="none",
+                    node_size=NODE_SIZES["water"] * 2.5,
+                    edgecolors=BRIDGE_CHART_COLORS["bridge_2hop"],
+                    linewidths=2.0,
+                    ax=ax
+                )
+
         # ── Draw labels ───────────────────────────────────────────────────────
         self._draw_labels(pos, ax)
 
@@ -303,6 +348,17 @@ class PWINVisualizer:
             f"Edges : {n_edges}\n"
             f"Components: {nx.number_connected_components(self.G)}"
         )
+        
+        if bridge_info is not None:
+            stats = bridge_info.get("stats", {})
+            stats_text += (
+                f"\n─────────────────\n"
+                f"Exclusive P–W : {stats.get('n_exclusive_pw', 0)}\n"
+                f"Exclusive L–W : {stats.get('n_exclusive_lw', 0)}\n"
+                f"1-Hop Bridges : {stats.get('n_1hop_waters', 0)}\n"
+                f"2-Hop Bridges : {stats.get('n_2hop_waters', 0)}"
+            )
+
         ax.text(
             0.01, 0.01, stats_text,
             transform   = ax.transAxes,
@@ -324,4 +380,213 @@ class PWINVisualizer:
         print(f"[Visualizer] Graph saved to: {output_path}")
         print("="*60 + "\n")
 
+        return output_path
+
+    # ── PUBLIC METHOD — draw bond classification chart ────────────────────────
+
+    def draw_bond_classification_chart(self, bridge_stats: dict, title: str, output_path: str = None):
+        """
+        Render a publication-ready academic bar chart of water classifications.
+        """
+        print("[Visualizer] Drawing Bond Classification Bar Chart...")
+        
+        if output_path is None:
+            os.makedirs(OUTPUT_DIR, exist_ok=True)
+            output_path = os.path.join(OUTPUT_DIR, "bond_classification.png")
+
+        # Academic style
+        plt.style.use('default')
+        fig, ax = plt.subplots(figsize=BRIDGE_CHART_SIZE)
+        
+        # Categories and data
+        categories = ["Exclusive\nProtein–Water", "Exclusive\nLigand–Water", "Bridging\nWaters"]
+        
+        excl_pw = bridge_stats.get("n_exclusive_pw", 0)
+        excl_lw = bridge_stats.get("n_exclusive_lw", 0)
+        bridge_1hop = bridge_stats.get("n_1hop_waters", 0)
+        bridge_2hop = bridge_stats.get("n_2hop_waters", 0)
+        
+        # X positions
+        x = np.arange(len(categories))
+        width = 0.6
+        
+        # Draw bars
+        # For the Bridging Waters category, we will stack 1-hop and 2-hop
+        bars_pw = ax.bar(x[0], excl_pw, width, color=BRIDGE_CHART_COLORS["exclusive_pw"], edgecolor='black', zorder=3)
+        bars_lw = ax.bar(x[1], excl_lw, width, color=BRIDGE_CHART_COLORS["exclusive_lw"], edgecolor='black', zorder=3)
+        
+        bar_1hop = ax.bar(x[2], bridge_1hop, width, color=BRIDGE_CHART_COLORS["bridge_1hop"], edgecolor='black', zorder=3, label="1-Hop")
+        bar_2hop = ax.bar(x[2], bridge_2hop, width, bottom=bridge_1hop, color=BRIDGE_CHART_COLORS["bridge_2hop"], edgecolor='black', zorder=3, label="2-Hop")
+
+        # Add values on top of bars
+        def add_labels(bars, offset=0):
+            for bar in bars:
+                height = bar.get_height()
+                if height > 0:
+                    ax.annotate(f'{int(height)}',
+                                xy=(bar.get_x() + bar.get_width() / 2, bar.get_y() + height / 2 + offset),
+                                xytext=(0, 0),  # 0 points vertical offset
+                                textcoords="offset points",
+                                ha='center', va='center', fontweight='bold', color='white' if height > max(excl_pw, excl_lw)*0.1 else 'black')
+
+        add_labels(bars_pw)
+        add_labels(bars_lw)
+        add_labels(bar_1hop)
+        add_labels(bar_2hop)
+        
+        # Add a total label for the stacked bar if both exist
+        if bridge_1hop > 0 and bridge_2hop > 0:
+            total_bridge = bridge_1hop + bridge_2hop
+            ax.annotate(f'Total: {int(total_bridge)}',
+                        xy=(x[2], total_bridge),
+                        xytext=(0, 5),
+                        textcoords="offset points",
+                        ha='center', va='bottom', fontweight='bold')
+        elif bridge_1hop > 0:
+            ax.annotate(f'{int(bridge_1hop)}',
+                        xy=(x[2], bridge_1hop),
+                        xytext=(0, 5),
+                        textcoords="offset points",
+                        ha='center', va='bottom', fontweight='bold')
+        elif bridge_2hop > 0:
+            ax.annotate(f'{int(bridge_2hop)}',
+                        xy=(x[2], bridge_2hop),
+                        xytext=(0, 5),
+                        textcoords="offset points",
+                        ha='center', va='bottom', fontweight='bold')
+
+
+        # Styling
+        ax.set_ylabel("Number of Unique Water Molecules", fontsize=12, fontweight='bold')
+        ax.set_title("Water-Mediated Bond Classification\n" + title, fontsize=14, fontweight='bold', pad=15)
+        ax.set_xticks(x)
+        ax.set_xticklabels(categories, fontsize=11)
+        
+        # Tufte-like academic styling: remove top and right spines
+        ax.spines['top'].set_visible(False)
+        ax.spines['right'].set_visible(False)
+        ax.grid(axis='y', linestyle='--', alpha=0.7, zorder=0)
+
+        if bridge_1hop > 0 or bridge_2hop > 0:
+            ax.legend(loc="upper right", frameon=False)
+
+        plt.tight_layout()
+        plt.savefig(output_path, dpi=FIGURE_DPI)
+        plt.close(fig)
+        
+        print(f"[Visualizer] Bar chart saved to: {output_path}")
+        return output_path
+
+    # ── PUBLIC METHOD — draw 1-hop subgraph ───────────────────────────────────
+
+    def draw_1hop_subgraph(self, bridge_info: dict, title: str, output_path: str = None):
+        """
+        Render a focused subgraph containing ONLY 1-hop waters and their 
+        direct protein/ligand partners, clearly labeled.
+        """
+        hop1_waters = bridge_info.get("hop1_bridges", set())
+        if not hop1_waters:
+            print("[Visualizer] No 1-hop bridges to draw in subgraph.")
+            return None
+            
+        print("[Visualizer] Drawing 1-Hop Subgraph...")
+        
+        if output_path is None:
+            os.makedirs(OUTPUT_DIR, exist_ok=True)
+            output_path = os.path.join(OUTPUT_DIR, "1hop_network.png")
+            
+        # Collect nodes for subgraph
+        subgraph_nodes = set(hop1_waters)
+        for w in hop1_waters:
+            for neighbor in self.G.neighbors(w):
+                if self.G.nodes[neighbor].get("node_type") in ["protein", "ligand"]:
+                    subgraph_nodes.add(neighbor)
+                    
+        # Create subgraph
+        H = self.G.subgraph(subgraph_nodes)
+        
+        # Setup plot with a clean white academic background
+        fig, ax = plt.subplots(figsize=(10, 8))
+        fig.patch.set_facecolor("#FFFFFF")
+        ax.set_facecolor("#FFFFFF")
+        ax.set_title("1-Hop Bridging Network\n" + title, fontsize=14, fontweight="bold", pad=20)
+        
+        # Use spring layout because coordinate layout might separate distant components too much
+        pos = nx.spring_layout(H, seed=42, k=0.8)
+        
+        # Draw edges uniformly thick and orange to highlight the network
+        nx.draw_networkx_edges(
+            H, pos,
+            edge_color=BRIDGE_CHART_COLORS["bridge_1hop"],
+            width=2.5,
+            alpha=0.8,
+            ax=ax
+        )
+        
+        # Get node visuals but scale them up for the zoomed view
+        node_colors, node_sizes = _get_node_visuals(H)
+        scaled_sizes = [s * 2.5 for s in node_sizes]
+        
+        # Color 1-hop waters solid orange
+        final_colors = []
+        for n, c in zip(H.nodes(), node_colors):
+            if n in hop1_waters:
+                final_colors.append(BRIDGE_CHART_COLORS["bridge_1hop"])
+            else:
+                final_colors.append(c)
+        
+        nx.draw_networkx_nodes(
+            H, pos,
+            node_color=final_colors,
+            node_size=scaled_sizes,
+            edgecolors="#333333",
+            linewidths=1.0,
+            ax=ax
+        )
+        
+        # Generate clean labels for all nodes in the subgraph
+        labels = {}
+        for node, data in H.nodes(data=True):
+            ntype = data.get("node_type", "")
+            if ntype == "protein":
+                parts = node.split("_")
+                labels[node] = f"{parts[0]}_{parts[1]}"
+            else:
+                labels[node] = node
+                
+        # Draw labels with high contrast
+        nx.draw_networkx_labels(
+            H, pos,
+            labels=labels,
+            font_size=9,
+            font_color="black",
+            font_weight="bold",
+            bbox=dict(facecolor="white", edgecolor="none", alpha=0.6, pad=0.5),
+            ax=ax
+        )
+        
+        # ── Add Legend ────────────────────────────────────────────────────────
+        legend_elements = [
+            mpatches.Patch(color=NODE_COLORS["protein"], label="Protein Residue"),
+            mpatches.Patch(color=BRIDGE_CHART_COLORS["bridge_1hop"], label="1-Hop Bridging Water"),
+            mpatches.Patch(color=NODE_COLORS["ligand"], label="Ligand")
+        ]
+        
+        ax.legend(
+            handles=legend_elements,
+            loc="upper right",
+            frameon=True,
+            facecolor="#FFFFFF",
+            edgecolor="#CCCCCC",
+            fontsize=10,
+            title="Node Legend",
+            title_fontsize=11
+        )
+        
+        ax.axis("off")
+        plt.tight_layout()
+        plt.savefig(output_path, dpi=FIGURE_DPI, bbox_inches="tight")
+        plt.close(fig)
+        
+        print(f"[Visualizer] 1-Hop subgraph saved to: {output_path}")
         return output_path

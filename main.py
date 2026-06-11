@@ -27,6 +27,7 @@ from pdb_parser    import PDBParser
 from hbond_detector import HBondDetector
 from graph_builder  import GraphBuilder
 from visualizer     import PWINVisualizer
+from bridge_analyzer import BridgeAnalyzer
 from config         import OUTPUT_DIR
 from utils          import fetch_pdb
 
@@ -141,7 +142,11 @@ def run_pipeline(pdb_path: str, ligand_name: str = None, title: str = None):
     builder = GraphBuilder(protein_df, water_df, ligand_df, edges_df)
     G = builder.build()
 
-    # ── STEP 4: Visualize the graph ───────────────────────────────────────────
+    # ── STEP 4: Bridge Analysis ──────────────────────────────────────────────
+    analyzer = BridgeAnalyzer(G)
+    bridge_info = analyzer.analyze()
+
+    # ── STEP 5: Visualize the graph ───────────────────────────────────────────
     # Use the provided title, or generate a default one from the PDB filename
     if title is None:
         pdb_name = os.path.splitext(os.path.basename(pdb_path))[0].upper()
@@ -150,7 +155,9 @@ def run_pipeline(pdb_path: str, ligand_name: str = None, title: str = None):
             title += f" | Ligand: {ligand_name}"
 
     visualizer = PWINVisualizer(G)
-    image_path = visualizer.draw(title=title)
+    image_path = visualizer.draw(title=title, bridge_info=bridge_info)
+    chart_path = visualizer.draw_bond_classification_chart(bridge_info["stats"], title)
+    subgraph_path = visualizer.draw_1hop_subgraph(bridge_info, title)
 
     # ── FINAL SUMMARY ─────────────────────────────────────────────────────────
     elapsed = time.time() - start_time
@@ -164,6 +171,10 @@ def run_pipeline(pdb_path: str, ligand_name: str = None, title: str = None):
     print(f"║  Edges       : {G.number_of_edges():<42} ║")
     print(f"║  Time taken  : {elapsed:.2f}s{'':<38} ║")
     print("╠" + "═"*58 + "╣")
+    stats = bridge_info["stats"]
+    print(f"║  Bridging waters (1-hop): {stats['n_1hop_waters']:<31} ║")
+    print(f"║  Bridging waters (2-hop): {stats['n_2hop_waters']:<31} ║")
+    print("╠" + "═"*58 + "╣")
     print(f"║  Output folder: {OUTPUT_DIR:<41} ║")
     print("╚" + "═"*58 + "╝")
     print()
@@ -175,6 +186,9 @@ def run_pipeline(pdb_path: str, ligand_name: str = None, title: str = None):
         "ligand_df":  ligand_df,
         "edges_df":   edges_df,
         "image_path": image_path,
+        "chart_path": chart_path,
+        "subgraph_path": subgraph_path,
+        "bridge_info": bridge_info,
     }
 
 

@@ -1,5 +1,7 @@
 import os
 import urllib.request
+import ssl
+import shutil
 
 def fetch_pdb(pdb_id: str, download_dir: str = "data") -> str:
     """
@@ -17,7 +19,10 @@ def fetch_pdb(pdb_id: str, download_dir: str = "data") -> str:
     print(f"[*] Downloading {pdb_id.upper()} from RCSB PDB...")
     
     try:
-        urllib.request.urlretrieve(url, out_path)
+        # Create unverified SSL context to bypass macOS certificate verification issues
+        context = ssl._create_unverified_context()
+        with urllib.request.urlopen(url, context=context) as response, open(out_path, 'wb') as out_file:
+            shutil.copyfileobj(response, out_file)
         print(f"[*] Successfully downloaded to {out_path}")
         return out_path
     except Exception as e:

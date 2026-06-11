@@ -87,3 +87,17 @@ FIGURE_SIZE = (16, 12)
 
 # DPI for the saved graph image
 FIGURE_DPI = 150
+
+# ─────────────────────────────────────────────
+# 5. BRIDGE CHART SETTINGS
+# ─────────────────────────────────────────────
+
+# Colors for the academic bridge classification chart
+BRIDGE_CHART_COLORS = {
+    "exclusive_pw": "#1f77b4",  # Muted Blue
+    "exclusive_lw": "#d62728",  # Brick Red
+    "bridge_1hop":  "#ff7f0e",  # Safety Orange
+    "bridge_2hop":  "#2ca02c",  # Cooked Asparagus Green
+}
+
+BRIDGE_CHART_SIZE = (8, 6)
