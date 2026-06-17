@@ -17,7 +17,7 @@ PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
 # Default folders for input PDB files and output results
 DATA_DIR = os.path.join(PROJECT_ROOT, "data")
-OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output")
+OUTPUT_DIR = os.environ.get("PWIN_OUTPUT_DIR", os.path.join(PROJECT_ROOT, "output"))
 
 # ─────────────────────────────────────────────
 # 2. HYDROGEN BOND CRITERIA
@@ -101,3 +101,57 @@ BRIDGE_CHART_COLORS = {
 }
 
 BRIDGE_CHART_SIZE = (8, 6)
+
+# ─────────────────────────────────────────────
+# 6. CONSERVATION ANALYSIS SETTINGS
+# ─────────────────────────────────────────────
+
+# Maximum distance (Å) between two water oxygens in aligned structures
+# to consider them as "the same conserved water"
+CONSERVATION_WATER_CUTOFF = 1.5  # Å
+
+# Output subdirectory for multi-PDB conservation results
+CONSERVATION_OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output", "conservation")
+
+# PyMOL color names for conserved water visualization
+PYMOL_COLORS = {
+    "conserved_water":  "magenta",
+    "unique_water":     "grey50",
+    "protein_cartoon":  "slate",
+    "ligand":           "salmon",
+    "hbond_dash":       "yellow",
+}
+
+# ─────────────────────────────────────────────
+# 7. MULTI-PDB COMPARISON SETTINGS
+# ─────────────────────────────────────────────
+
+# Color palette for distinguishing up to 8 structures in comparison charts
+COMPARISON_COLORS = [
+    "#FF6B6B",  # Coral
+    "#4ECDC4",  # Teal
+    "#FFD93D",  # Gold
+    "#A06CD5",  # Violet
+    "#6BCB77",  # Mint Green
+    "#FF8C42",  # Tangerine
+    "#4A90D9",  # Steel Blue
+    "#E84393",  # Pink
+]
+
+# Figure size for the multi-panel comparison chart (width, height in inches)
+COMPARISON_CHART_SIZE = (18, 14)
+
+# Colormap for the residue-pair conservation heatmap
+HEATMAP_CMAP = "YlOrRd"
+
+# PyMOL colors for per-structure 1-hop bridge highlighting
+PYMOL_STRUCTURE_COLORS = [
+    "salmon",       # Structure 1
+    "palegreen",    # Structure 2
+    "lightorange",  # Structure 3
+    "lightblue",    # Structure 4
+    "wheat",        # Structure 5
+    "palecyan",     # Structure 6
+    "lightpink",    # Structure 7
+    "paleyellow",   # Structure 8
+]

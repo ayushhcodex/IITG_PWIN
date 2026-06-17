@@ -28,8 +28,10 @@ from hbond_detector import HBondDetector
 from graph_builder  import GraphBuilder
 from visualizer     import PWINVisualizer
 from bridge_analyzer import BridgeAnalyzer
+from html_exporter import HTMLExporter
 from config         import OUTPUT_DIR
 from utils          import fetch_pdb
+from multi_pdb_aligner import run_conservation_pipeline
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -64,7 +66,8 @@ def parse_args():
 
     parser.add_argument(
         "--pdb",
-        required = True,
+        required = False,
+        default  = None,
         type     = str,
         help     = "Path to the input PDB file (e.g. data/1ake.pdb) OR a 4-letter PDB ID (e.g. 1CRN).",
     )
@@ -82,6 +85,14 @@ def parse_args():
         default  = None,
         type     = str,
         help     = "Custom title for the PWIN visualization figure.",
+    )
+    parser.add_argument(
+        "--multi-pdb",
+        nargs    = "+",
+        default  = None,
+        metavar  = "PDB",
+        help     = "Two or more PDB file paths or 4-letter PDB IDs for "
+                   "conservation analysis. The first is the Reference.",
     )
 
     return parser.parse_args()
@@ -159,6 +170,10 @@ def run_pipeline(pdb_path: str, ligand_name: str = None, title: str = None):
     chart_path = visualizer.draw_bond_classification_chart(bridge_info["stats"], title)
     subgraph_path = visualizer.draw_1hop_subgraph(bridge_info, title)
 
+    # ── STEP 6: Interactive HTML 3D Viewer ────────────────────────────────────
+    html_exporter = HTMLExporter(pdb_path, bridge_info["df_report"], edges_df)
+    html_path = html_exporter.export()
+
     # ── FINAL SUMMARY ─────────────────────────────────────────────────────────
     elapsed = time.time() - start_time
 
@@ -188,6 +203,7 @@ def run_pipeline(pdb_path: str, ligand_name: str = None, title: str = None):
         "image_path": image_path,
         "chart_path": chart_path,
         "subgraph_path": subgraph_path,
+        "html_path":  html_path,
         "bridge_info": bridge_info,
     }
 
@@ -198,6 +214,42 @@ def run_pipeline(pdb_path: str, ligand_name: str = None, title: str = None):
 
 if __name__ == "__main__":
     args = parse_args()
+
+    # ── Multi-PDB conservation mode ───────────────────────────────────────
+    if args.multi_pdb:
+        try:
+            results = run_conservation_pipeline(
+                pdb_inputs  = args.multi_pdb,
+                ligand_name = args.ligand,
+            )
+
+            # Print paths to the new comparison outputs
+            print("\n  📊 Comparison Outputs:")
+            if results.get("comparison_chart_path"):
+                print(f"     PNG Chart    : {results['comparison_chart_path']}")
+            if results.get("comparison_detail_path"):
+                print(f"     Detail Chart : {results['comparison_detail_path']}")
+            if results.get("comparison_html_path"):
+                print(f"     3D HTML      : {results['comparison_html_path']}")
+            if results.get("hop1_pml_path"):
+                print(f"     1-Hop PyMOL  : {results['hop1_pml_path']}")
+            if results.get("pml_path"):
+                print(f"     Full PyMOL   : {results['pml_path']}")
+            print()
+
+        except FileNotFoundError as e:
+            print(f"\n[ERROR] {e}")
+            sys.exit(1)
+        except Exception as e:
+            print(f"\n[ERROR] Conservation pipeline failed: {e}")
+            raise
+        sys.exit(0)
+
+    # ── Single-PDB mode (original behaviour) ──────────────────────────────
+    if not args.pdb:
+        print("\n[ERROR] Please provide --pdb <path_or_id> for single-structure mode,")
+        print("        or --multi-pdb <pdb1> <pdb2> ... for conservation analysis.")
+        sys.exit(1)
 
     # Check if the user passed a 4-letter PDB ID instead of a file path
     pdb_path = args.pdb
