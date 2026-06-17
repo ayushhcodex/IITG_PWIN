@@ -1,3 +1,7 @@
 __pycache__/
 *.py[cod]
 output/
+OUTPUTS.md
+ML_DATA_SUMMARY.md
+data/1ake.pdb data/1CRN.pdb data/1hsg.pdb data/2H4N.pdb data/3C2I.pdb data/3HS4.pdb data/3KS3.pdb data/4g0c.pdb data/4y0j.pdb data/5FL6.pdb data/6c1y.pdb data/6FJJ.pdb data/6M0J.pdb data/6ogj.pdb data/6ogk.pdb data/8co3.pdb data/8Q19.pdb
+.DS_Store
