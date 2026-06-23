@@ -28,7 +28,7 @@ class BridgeAnalyzer:
         """
         self.G = G
 
-    def analyze(self) -> dict:
+    def analyze(self, output_dir: str = None) -> dict:
         """
         Perform the full bridge analysis to classify water molecules.
 
@@ -70,79 +70,99 @@ class BridgeAnalyzer:
                 l_bonded_waters.add(u)
                 water_to_ligands[u].add(v)
 
-        # 2. Identify 1-Hop Bridges
-        # Waters that have AT LEAST ONE protein bond AND AT LEAST ONE ligand bond
-        hop1_bridges = p_bonded_waters & l_bonded_waters
+        from collections import deque
 
-        # 3. Identify Candidate Exclusive Waters
-        # Initial candidates: waters with only one type of bond
-        candidate_excl_pw = p_bonded_waters - hop1_bridges
-        candidate_excl_lw = l_bonded_waters - hop1_bridges
+        # 2. Multi-Source BFS to find shortest water paths from Proteins and Ligands
+        protein_nodes = [n for n, d in self.G.nodes(data=True) if d.get("node_type") == "protein"]
+        ligand_nodes = [n for n, d in self.G.nodes(data=True) if d.get("node_type") == "ligand"]
 
-        # 4. Identify 2-Hop Bridges
-        # We need to find water-water edges where one water is in candidate_excl_pw
-        # and the other is in candidate_excl_lw.
-        hop2_bridges = set()
-        hop2_bridge_pairs = []
+        def compute_water_distances(sources):
+            dist = {}
+            queue = deque()
+            for s in sources:
+                dist[s] = 0
+                queue.append(s)
+            while queue:
+                u = queue.popleft()
+                for v in self.G.neighbors(u):
+                    if self.G.nodes[v].get("node_type") == "water" and v not in dist:
+                        dist[v] = dist[u] + 1
+                        queue.append(v)
+            return dist
 
-        for u, v, data in self.G.edges(data=True):
-            if data.get("bond_type") == "water-water":
-                if (u in candidate_excl_pw and v in candidate_excl_lw) or \
-                   (v in candidate_excl_pw and u in candidate_excl_lw):
-                    hop2_bridges.add(u)
-                    hop2_bridges.add(v)
-                    hop2_bridge_pairs.append((u, v))
+        dist_P = compute_water_distances(protein_nodes)
+        dist_L = compute_water_distances(ligand_nodes)
 
-        # 5. Finalize Exclusive Waters
-        # Remove waters that participate in a 2-hop bridge from the exclusive lists
-        exclusive_pw = candidate_excl_pw - hop2_bridges
-        exclusive_lw = candidate_excl_lw - hop2_bridges
+        # 3. Classify Waters by N-Hop
+        water_class = {}
+        nhop_counts = {}  # e.g., {1: 10, 2: 5, 3: 2}
+        exclusive_pw = set()
+        exclusive_lw = set()
 
-        # 6. Build the summary stats dictionary
-        # We count the number of UNIQUE water molecules in each category.
-        # Note: 2-Hop bridges involve two water molecules per bridge. We can report the count 
-        # of water molecules involved in 2-hop bridges, or the number of bridge pairs.
-        # Let's count unique water molecules for the chart to maintain consistency.
-        stats = {
-            "n_exclusive_pw": len(exclusive_pw),
-            "n_exclusive_lw": len(exclusive_lw),
-            "n_1hop_waters": len(hop1_bridges),
-            "n_2hop_waters": len(hop2_bridges),
-            "n_2hop_pairs": len(hop2_bridge_pairs),
-        }
+        # To keep track of old variables for backward compatibility if needed by exporters
+        self.hop_sets = {}  # {1: set(), 2: set(), ...}
 
-        print(f"  → Exclusive Protein-Water    : {stats['n_exclusive_pw']} waters")
-        print(f"  → Exclusive Ligand-Water     : {stats['n_exclusive_lw']} waters")
-        print(f"  → 1-Hop Bridging Waters      : {stats['n_1hop_waters']} waters")
-        print(f"  → 2-Hop Bridging Waters      : {stats['n_2hop_waters']} waters ({stats['n_2hop_pairs']} pairs)")
-
-        # 7. Generate Detailed Report (CSV)
-        records = []
         for w in water_nodes:
-            # Determine classification
-            if w in hop1_bridges:
-                w_class = "1-Hop Bridge"
-            elif w in hop2_bridges:
-                w_class = "2-Hop Bridge"
-            elif w in exclusive_pw:
+            d_p = dist_P.get(w)
+            d_l = dist_L.get(w)
+
+            if d_p is not None and d_l is not None:
+                hop = d_p + d_l - 1
+                w_class = f"{hop}-Hop Bridge"
+                water_class[w] = w_class
+                nhop_counts[hop] = nhop_counts.get(hop, 0) + 1
+                if hop not in self.hop_sets:
+                    self.hop_sets[hop] = set()
+                self.hop_sets[hop].add(w)
+            elif d_p is not None:
                 w_class = "Exclusive P-W"
-            elif w in exclusive_lw:
+                water_class[w] = w_class
+                exclusive_pw.add(w)
+            elif d_l is not None:
                 w_class = "Exclusive L-W"
+                water_class[w] = w_class
+                exclusive_lw.add(w)
             else:
-                # Water has no bonds to protein or ligand, or was purely water-water (solvent bulk)
                 if len(list(self.G.neighbors(w))) > 0:
                     w_class = "Bulk Water"
                 else:
                     w_class = "Isolated"
+                water_class[w] = w_class
 
-            # Only report waters that have at least some relevance (ignore pure bulk/isolated if desired, 
-            # but let's include all for completeness)
-            if w_class in ["Bulk Water", "Isolated"]:
+        # Fallbacks for backwards compatibility (used by other modules temporarily)
+        hop1_bridges = self.hop_sets.get(1, set())
+        hop2_bridges = self.hop_sets.get(2, set())
+
+        # 4. Build the summary stats dictionary
+        n_protein_ligand = sum(1 for u, v, d in self.G.edges(data=True) if d.get("bond_type") == "protein-ligand")
+
+        stats = {
+            "n_exclusive_pw": len(exclusive_pw),
+            "n_exclusive_lw": len(exclusive_lw),
+            "n_protein_ligand": n_protein_ligand,
+            "nhop_counts": nhop_counts,
+        }
+        # Inject old keys for legacy code compatibility
+        stats["n_1hop_waters"] = len(hop1_bridges)
+        stats["n_2hop_waters"] = len(hop2_bridges)
+        stats["n_2hop_pairs"] = 0  # Deprecated but kept for safety
+
+        print(f"  → Exclusive Protein-Water    : {stats['n_exclusive_pw']} waters")
+        print(f"  → Exclusive Ligand-Water     : {stats['n_exclusive_lw']} waters")
+        for hop in sorted(nhop_counts.keys()):
+            print(f"  → {hop}-Hop Bridging Waters      : {nhop_counts[hop]} waters")
+        print(f"  → Direct Protein-Ligand      : {stats['n_protein_ligand']} bonds")
+
+        # 5. Generate Detailed Report (CSV)
+        records = []
+        for w in water_nodes:
+            c = water_class[w]
+            if c in ["Bulk Water", "Isolated"]:
                 continue
 
             records.append({
                 "water_label": w,
-                "classification": w_class,
+                "classification": c,
                 "protein_partners": ";".join(sorted(list(water_to_proteins[w]))),
                 "ligand_partners": ";".join(sorted(list(water_to_ligands[w]))),
                 "n_protein_bonds": len(water_to_proteins[w]),
@@ -150,8 +170,9 @@ class BridgeAnalyzer:
             })
 
         df_report = pd.DataFrame(records)
-        os.makedirs(OUTPUT_DIR, exist_ok=True)
-        report_path = os.path.join(OUTPUT_DIR, "bridge_analysis.csv")
+        save_dir = output_dir if output_dir else OUTPUT_DIR
+        os.makedirs(save_dir, exist_ok=True)
+        report_path = os.path.join(save_dir, "bridge_analysis.csv")
         df_report.to_csv(report_path, index=False)
         print(f"  → Detailed report saved to   : {report_path}")
 
@@ -166,5 +187,6 @@ class BridgeAnalyzer:
             "stats": stats,
             "df_report": df_report,
             "hop1_bridges": hop1_bridges,
-            "hop2_bridges": hop2_bridges
+            "hop2_bridges": hop2_bridges,
+            "hop_sets": self.hop_sets
         }
