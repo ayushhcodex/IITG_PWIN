@@ -30,6 +30,10 @@ HBOND_DISTANCE_CUTOFF = 3.5  # Å
 # Only checked when hydrogen positions are available in the PDB
 HBOND_ANGLE_CUTOFF = 120.0  # degrees
 
+# Whether to strictly drop bonds that fail the angle criteria
+# If False, bonds are kept but tagged with passes_angle_criteria
+ENFORCE_STRICT_ANGLES = False
+
 # ─────────────────────────────────────────────
 # 3. ATOM SELECTION
 # ─────────────────────────────────────────────
@@ -38,7 +42,7 @@ HBOND_ANGLE_CUTOFF = 120.0  # degrees
 DONOR_ACCEPTOR_ELEMENTS = {"N", "O", "S"}
 
 # Residue names that represent water molecules in PDB files
-WATER_RESIDUE_NAMES = {"HOH", "WAT", "TIP3", "TIP4", "SPC"}
+WATER_RESIDUE_NAMES = {"HOH", "WAT", "TIP3", "TIP4", "SPC", "DOD"}
 
 # Common ions and small molecules to EXCLUDE when auto-detecting ligands
 # (these are not "drug-like" ligands, just crystallization artifacts)
@@ -55,6 +59,14 @@ STANDARD_RESIDUES = {
     "THR", "TRP", "TYR", "VAL",
     # Less common but still standard
     "MSE", "SEC", "PYL",
+    # Common modified amino acids often listed as HETATM
+    "PTR", "SEP", "TPO", "TYS", "CSO", "CME", "KCX", "LLP", "PCA", "HYP"
+}
+
+# Standard nucleic acid codes (for DNA/RNA support)
+STANDARD_NUCLEIC_ACIDS = {
+    "DA", "DC", "DG", "DT", "DI",  # DNA
+    "A", "C", "G", "U", "I"        # RNA
 }
 
 # ─────────────────────────────────────────────
@@ -63,9 +75,9 @@ STANDARD_RESIDUES = {
 
 # Colors for different node types in the PWIN graph
 NODE_COLORS = {
-    "protein": "#4A90D9",   # Steel blue
-    "water":   "#00CED1",   # Dark turquoise
-    "ligand":  "#FF6B6B",   # Coral red
+    "protein": "#3498DB",   # Professional flat blue
+    "water":   "#00BCD4",   # Clear cyan
+    "ligand":  "#E74C3C",   # Strong flat red
 }
 
 # Node sizes for different types (protein residues are larger)
@@ -77,9 +89,9 @@ NODE_SIZES = {
 
 # Edge styles for different bond types
 EDGE_STYLES = {
-    "protein-water": {"color": "#888888", "style": "solid",  "width": 1.0},
-    "water-water":   {"color": "#00BFFF", "style": "dashed", "width": 0.8},
-    "ligand-water":  {"color": "#FF4500", "style": "solid",  "width": 1.5},
+    "protein-water": {"color": "#95A5A6", "style": "solid",  "width": 1.0}, # Neutral grey
+    "water-water":   {"color": "#3498DB", "style": "dashed", "width": 1.2}, # Blue dashed
+    "ligand-water":  {"color": "#E67E22", "style": "solid",  "width": 1.5}, # Orange solid
 }
 
 # Figure size for the output graph image (width, height in inches)
@@ -98,6 +110,7 @@ BRIDGE_CHART_COLORS = {
     "exclusive_lw": "#d62728",  # Brick Red
     "bridge_1hop":  "#ff7f0e",  # Safety Orange
     "bridge_2hop":  "#2ca02c",  # Cooked Asparagus Green
+    "protein_ligand": "#9467bd", # Purple
 }
 
 BRIDGE_CHART_SIZE = (8, 6)
