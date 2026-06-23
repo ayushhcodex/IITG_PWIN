@@ -226,7 +226,7 @@ class ConservationAnalyzer:
             # Determine if the bridge itself is conserved (not just the water position)
             bridge_conserved = (
                 is_conserved
-                and ref_class in ("1-Hop Bridge", "2-Hop Bridge")
+                and "-Hop Bridge" in str(ref_class)
                 and (len(conserved_protein_partners) > 0 or len(conserved_ligand_partners) > 0)
             )
 
