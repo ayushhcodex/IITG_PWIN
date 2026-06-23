@@ -75,7 +75,12 @@ def _get_node_visuals(G: nx.Graph):
     for node, data in G.nodes(data=True):
         ntype = data.get("node_type", "protein")
         node_color_list.append(NODE_COLORS.get(ntype, "#AAAAAA"))
-        node_size_list.append(NODE_SIZES.get(ntype, 150))
+        
+        # Smart Node Sizing: Scale by degree centrality
+        base_size = NODE_SIZES.get(ntype, 150)
+        degree = G.degree(node)
+        final_size = base_size + (degree * 30)
+        node_size_list.append(final_size)
 
     return node_color_list, node_size_list
 
@@ -128,16 +133,19 @@ class PWINVisualizer:
 
     # ── internal: draw node labels selectively ─────────────────────────────
 
-    def _draw_labels(self, pos: dict, ax: plt.Axes):
+    def _draw_labels(self, pos: dict, ax: plt.Axes, G_draw: nx.Graph = None):
         """
         Draw labels only for protein and ligand nodes (skip water to reduce clutter).
         Water nodes are too numerous and small to label individually.
         """
+        if G_draw is None:
+            G_draw = self.G
+            
         # Separate nodes by type
         protein_labels = {}
         ligand_labels  = {}
 
-        for node, data in self.G.nodes(data=True):
+        for node, data in G_draw.nodes(data=True):
             ntype = data.get("node_type", "")
             if ntype == "protein":
                 # Show only residue name + ID (e.g. "ALA_42") for brevity
@@ -165,7 +173,7 @@ class PWINVisualizer:
 
     # ── internal: build the legend ────────────────────────────────────────────
 
-    def _build_legend(self) -> list:
+    def _build_legend(self, bridge_info: dict = None) -> list:
         """
         Create a legend with:
             - Colored circles for node types
@@ -187,6 +195,22 @@ class PWINVisualizer:
             label=f"Ligand (n={sum(1 for _,d in self.G.nodes(data=True) if d.get('node_type')=='ligand')})"
         ))
 
+        if bridge_info is not None:
+            hop1_len = len(bridge_info.get("hop1_bridges", set()))
+            hop2_len = len(bridge_info.get("hop2_bridges", set()))
+            if hop1_len > 0:
+                legend_elements.append(mpatches.Patch(
+                    color=BRIDGE_CHART_COLORS["bridge_1hop"],
+                    label=f"1-Hop Bridging Water (n={hop1_len})"
+                ))
+            if hop2_len > 0:
+                legend_elements.append(mpatches.Patch(
+                    facecolor="none",
+                    edgecolor=BRIDGE_CHART_COLORS["bridge_2hop"],
+                    linewidth=2,
+                    label=f"2-Hop Bridging Water (n={hop2_len})"
+                ))
+
         # ── Edge type legend ──────────────────────────────────────────────────
         for btype, style in EDGE_STYLES.items():
             ls = "solid" if style["style"] == "solid" else (0, (5, 5))
@@ -203,7 +227,8 @@ class PWINVisualizer:
     # ── PUBLIC METHOD — draw and save the graph ───────────────────────────────
 
     def draw(self, title: str = "Protein-Water Interaction Network (PWIN)",
-             output_path: str = None, bridge_info: dict = None):
+             output_path: str = None, bridge_info: dict = None,
+             output_dir: str = None):
         """
         Render the PWIN graph and save it as a PNG file.
 
@@ -217,29 +242,50 @@ class PWINVisualizer:
         print("="*60)
 
         if output_path is None:
-            os.makedirs(OUTPUT_DIR, exist_ok=True)
-            output_path = os.path.join(OUTPUT_DIR, "pwin_graph.png")
+            save_dir = output_dir if output_dir else OUTPUT_DIR
+            os.makedirs(save_dir, exist_ok=True)
+            output_path = os.path.join(save_dir, "pwin_graph.png")
 
         # ── Set up figure ─────────────────────────────────────────────────────
         fig, ax = plt.subplots(figsize=FIGURE_SIZE)
-        fig.patch.set_facecolor("#1A1A2E")   # Dark navy background
-        ax.set_facecolor("#1A1A2E")
-        ax.set_title(title, color="white", fontsize=16, fontweight="bold", pad=20)
+        fig.patch.set_facecolor("#FFFFFF")   # White background
+        ax.set_facecolor("#FFFFFF")
+        ax.set_title(title, color="black", fontsize=16, fontweight="bold", pad=20)
+
+        # ── Prune Network (3-hop radius) ──────────────────────────────────────
+        print("[Visualizer] Pruning network to 3-hop radius around ligand...")
+        ligand_nodes = [n for n, d in self.G.nodes(data=True) if d.get("node_type") == "ligand"]
+        
+        if ligand_nodes:
+            keep_nodes = set(ligand_nodes)
+            current_layer = set(ligand_nodes)
+            for _ in range(3):
+                next_layer = set()
+                for node in current_layer:
+                    next_layer.update(self.G.neighbors(node))
+                keep_nodes.update(next_layer)
+                current_layer = next_layer
+                
+            G_draw = self.G.subgraph(keep_nodes)
+        else:
+            # If no ligand, just drop completely disconnected nodes
+            keep_nodes = [n for n, d in self.G.degree() if d > 0]
+            G_draw = self.G.subgraph(keep_nodes)
 
         # ── Compute layout ────────────────────────────────────────────────────
         print("[Visualizer] Computing layout from 3D coordinates...")
 
         # Try coordinate-based layout (uses real atomic x, y positions)
-        pos = _build_coordinate_layout(self.G)
+        pos = _build_coordinate_layout(G_draw)
 
         # Check if all nodes landed at (0,0) — fallback to spring layout
         unique_positions = set(pos.values())
         if len(unique_positions) <= 1:
             print("[Visualizer] No coordinates found — using spring layout")
-            pos = nx.spring_layout(self.G, seed=42, k=0.3)
+            pos = nx.spring_layout(G_draw, seed=42, k=0.3)
 
         # ── Draw edges by type ────────────────────────────────────────────────
-        edge_partitions = _partition_edges(self.G)
+        edge_partitions = _partition_edges(G_draw)
 
         for btype, edge_list in edge_partitions.items():
             if not edge_list or btype == "unknown":
@@ -247,12 +293,23 @@ class PWINVisualizer:
 
             style = EDGE_STYLES[btype]
             ls    = "solid" if style["style"] == "solid" else (0, (5, 5))
+            
+            # Edge Weighting: Thicker for strong/short bonds, thinner for long bonds
+            widths = []
+            for u, v in edge_list:
+                dist = G_draw[u][v].get("distance_A", 3.0)
+                w = style["width"]
+                if dist < 2.8:
+                    w *= 1.5
+                elif dist > 3.2:
+                    w *= 0.6
+                widths.append(w)
 
             nx.draw_networkx_edges(
-                self.G, pos,
+                G_draw, pos,
                 edgelist  = edge_list,
                 edge_color= style["color"],
-                width     = style["width"],
+                width     = widths,
                 style     = ls,
                 alpha     = 0.6,
                 ax        = ax,
@@ -260,20 +317,30 @@ class PWINVisualizer:
 
         # Draw any unknown-type edges in a neutral style
         if edge_partitions.get("unknown"):
+            widths = []
+            for u, v in edge_partitions["unknown"]:
+                dist = G_draw[u][v].get("distance_A", 3.0)
+                w = 0.5
+                if dist < 2.8:
+                    w *= 1.5
+                elif dist > 3.2:
+                    w *= 0.6
+                widths.append(w)
+                
             nx.draw_networkx_edges(
-                self.G, pos,
+                G_draw, pos,
                 edgelist  = edge_partitions["unknown"],
                 edge_color= "#CCCCCC",
-                width     = 0.5,
+                width     = widths,
                 alpha     = 0.4,
                 ax        = ax,
             )
 
         # ── Draw nodes ────────────────────────────────────────────────────────
-        node_colors, node_sizes = _get_node_visuals(self.G)
+        node_colors, node_sizes = _get_node_visuals(G_draw)
 
         nx.draw_networkx_nodes(
-            self.G, pos,
+            G_draw, pos,
             node_color = node_colors,
             node_size  = node_sizes,
             alpha      = 0.90,
@@ -287,10 +354,14 @@ class PWINVisualizer:
             hop1 = bridge_info.get("hop1_bridges", set())
             hop2 = bridge_info.get("hop2_bridges", set())
             
+            # Only highlight waters that are actually in the pruned graph
+            hop1 = hop1.intersection(G_draw.nodes())
+            hop2 = hop2.intersection(G_draw.nodes())
+            
             # Highlight 1-hop
             if hop1:
                 nx.draw_networkx_nodes(
-                    self.G, pos,
+                    G_draw, pos,
                     nodelist=list(hop1),
                     node_color=BRIDGE_CHART_COLORS["bridge_1hop"],
                     node_size=NODE_SIZES["water"] * 1.5,
@@ -316,7 +387,7 @@ class PWINVisualizer:
             # Highlight 2-hop
             if hop2:
                 nx.draw_networkx_nodes(
-                    self.G, pos,
+                    G_draw, pos,
                     nodelist=list(hop2),
                     node_color="none",
                     node_size=NODE_SIZES["water"] * 2.5,
@@ -326,14 +397,14 @@ class PWINVisualizer:
                 )
 
         # ── Draw labels ───────────────────────────────────────────────────────
-        self._draw_labels(pos, ax)
+        self._draw_labels(pos, ax, G_draw)
 
         # ── Legend ────────────────────────────────────────────────────────────
-        legend_elements = self._build_legend()
+        legend_elements = self._build_legend(bridge_info)
         legend = ax.legend(
             handles       = legend_elements,
-            loc           = "upper right",
-            framealpha    = 0.15,
+            loc           = "upper left",
+            framealpha    = 0.9,
             facecolor     = "#FFFFFF",
             edgecolor     = "#AAAAAA",
             fontsize      = 9,
@@ -363,10 +434,10 @@ class PWINVisualizer:
             0.01, 0.01, stats_text,
             transform   = ax.transAxes,
             fontsize    = 9,
-            color       = "white",
+            color       = "black",
             verticalalignment = "bottom",
-            bbox        = dict(boxstyle="round,pad=0.4", facecolor="#333355",
-                               alpha=0.7, edgecolor="white"),
+            bbox        = dict(boxstyle="round,pad=0.4", facecolor="#F8F9F9",
+                               alpha=0.9, edgecolor="#AAAAAA"),
         )
 
         ax.axis("off")
@@ -384,39 +455,78 @@ class PWINVisualizer:
 
     # ── PUBLIC METHOD — draw bond classification chart ────────────────────────
 
-    def draw_bond_classification_chart(self, bridge_stats: dict, title: str, output_path: str = None):
+    def draw_bond_classification_chart(self, bridge_stats: dict, title: str, output_path: str = None, output_dir: str = None):
         """
         Render a publication-ready academic bar chart of water classifications.
         """
         print("[Visualizer] Drawing Bond Classification Bar Chart...")
         
         if output_path is None:
-            os.makedirs(OUTPUT_DIR, exist_ok=True)
-            output_path = os.path.join(OUTPUT_DIR, "bond_classification.png")
+            save_dir = output_dir if output_dir else OUTPUT_DIR
+            os.makedirs(save_dir, exist_ok=True)
+            output_path = os.path.join(save_dir, "bond_classification.png")
 
         # Academic style
         plt.style.use('default')
         fig, ax = plt.subplots(figsize=BRIDGE_CHART_SIZE)
         
         # Categories and data
-        categories = ["Exclusive\nProtein–Water", "Exclusive\nLigand–Water", "Bridging\nWaters"]
+        categories = ["Exclusive\nProtein–Water", "Exclusive\nLigand–Water", "Bridging\nWaters", "Direct\nProtein–Ligand"]
         
         excl_pw = bridge_stats.get("n_exclusive_pw", 0)
         excl_lw = bridge_stats.get("n_exclusive_lw", 0)
-        bridge_1hop = bridge_stats.get("n_1hop_waters", 0)
-        bridge_2hop = bridge_stats.get("n_2hop_waters", 0)
+        prot_lig = bridge_stats.get("n_protein_ligand", 0)
+        nhop_counts = bridge_stats.get("nhop_counts", {})
+        
+        # Fallback to old keys if nhop_counts is empty (legacy support)
+        if not nhop_counts:
+            if bridge_stats.get("n_1hop_waters", 0) > 0:
+                nhop_counts[1] = bridge_stats["n_1hop_waters"]
+            if bridge_stats.get("n_2hop_waters", 0) > 0:
+                nhop_counts[2] = bridge_stats["n_2hop_waters"]
         
         # X positions
         x = np.arange(len(categories))
         width = 0.6
         
         # Draw bars
-        # For the Bridging Waters category, we will stack 1-hop and 2-hop
         bars_pw = ax.bar(x[0], excl_pw, width, color=BRIDGE_CHART_COLORS["exclusive_pw"], edgecolor='black', zorder=3)
         bars_lw = ax.bar(x[1], excl_lw, width, color=BRIDGE_CHART_COLORS["exclusive_lw"], edgecolor='black', zorder=3)
         
-        bar_1hop = ax.bar(x[2], bridge_1hop, width, color=BRIDGE_CHART_COLORS["bridge_1hop"], edgecolor='black', zorder=3, label="1-Hop")
-        bar_2hop = ax.bar(x[2], bridge_2hop, width, bottom=bridge_1hop, color=BRIDGE_CHART_COLORS["bridge_2hop"], edgecolor='black', zorder=3, label="2-Hop")
+        # Stack N-hops
+        bottom = 0
+        hop_bars = []
+        total_bridge = 0
+        
+        import matplotlib.cm as cm
+        # We'll use a colormap for hops >= 3
+        try:
+            cmap = cm.get_cmap("YlOrBr")
+        except AttributeError:
+            # Fallback for newer matplotlib versions
+            cmap = matplotlib.colormaps["YlOrBr"]
+            
+        max_hop = max(nhop_counts.keys()) if nhop_counts else 1
+        
+        for hop in sorted(nhop_counts.keys()):
+            count = nhop_counts[hop]
+            if count == 0: continue
+            
+            if hop == 1:
+                color = BRIDGE_CHART_COLORS.get("bridge_1hop", "#ff7f0e")
+            elif hop == 2:
+                color = BRIDGE_CHART_COLORS.get("bridge_2hop", "#2ca02c")
+            else:
+                # Dynamic color for 3+ hop
+                intensity = min(1.0, 0.4 + (hop / (max_hop + 2)) * 0.6)
+                color = cmap(intensity)
+                
+            b = ax.bar(x[2], count, width, bottom=bottom, color=color, edgecolor='black', zorder=3, label=f"{hop}-Hop")
+            hop_bars.append(b)
+            bottom += count
+            total_bridge += count
+        
+        bar_pl = ax.bar(x[3], prot_lig, width, color=BRIDGE_CHART_COLORS["protein_ligand"], edgecolor='black', zorder=3)
 
         # Add values on top of bars
         def add_labels(bars, offset=0):
@@ -431,26 +541,14 @@ class PWINVisualizer:
 
         add_labels(bars_pw)
         add_labels(bars_lw)
-        add_labels(bar_1hop)
-        add_labels(bar_2hop)
+        for hb in hop_bars:
+            add_labels(hb)
+        add_labels(bar_pl)
         
-        # Add a total label for the stacked bar if both exist
-        if bridge_1hop > 0 and bridge_2hop > 0:
-            total_bridge = bridge_1hop + bridge_2hop
-            ax.annotate(f'Total: {int(total_bridge)}',
+        # Add a total label for the stacked bar if there is anything
+        if total_bridge > 0:
+            ax.annotate(f'Total: {int(total_bridge)}' if len(hop_bars) > 1 else f'{int(total_bridge)}',
                         xy=(x[2], total_bridge),
-                        xytext=(0, 5),
-                        textcoords="offset points",
-                        ha='center', va='bottom', fontweight='bold')
-        elif bridge_1hop > 0:
-            ax.annotate(f'{int(bridge_1hop)}',
-                        xy=(x[2], bridge_1hop),
-                        xytext=(0, 5),
-                        textcoords="offset points",
-                        ha='center', va='bottom', fontweight='bold')
-        elif bridge_2hop > 0:
-            ax.annotate(f'{int(bridge_2hop)}',
-                        xy=(x[2], bridge_2hop),
                         xytext=(0, 5),
                         textcoords="offset points",
                         ha='center', va='bottom', fontweight='bold')
@@ -467,7 +565,7 @@ class PWINVisualizer:
         ax.spines['right'].set_visible(False)
         ax.grid(axis='y', linestyle='--', alpha=0.7, zorder=0)
 
-        if bridge_1hop > 0 or bridge_2hop > 0:
+        if total_bridge > 0:
             ax.legend(loc="upper right", frameon=False)
 
         plt.tight_layout()
@@ -479,7 +577,7 @@ class PWINVisualizer:
 
     # ── PUBLIC METHOD — draw 1-hop subgraph ───────────────────────────────────
 
-    def draw_1hop_subgraph(self, bridge_info: dict, title: str, output_path: str = None):
+    def draw_1hop_subgraph(self, bridge_info: dict, title: str, output_path: str = None, output_dir: str = None):
         """
         Render a focused subgraph containing ONLY 1-hop waters and their 
         direct protein/ligand partners, clearly labeled.
@@ -492,8 +590,9 @@ class PWINVisualizer:
         print("[Visualizer] Drawing 1-Hop Subgraph...")
         
         if output_path is None:
-            os.makedirs(OUTPUT_DIR, exist_ok=True)
-            output_path = os.path.join(OUTPUT_DIR, "1hop_network.png")
+            save_dir = output_dir if output_dir else OUTPUT_DIR
+            os.makedirs(save_dir, exist_ok=True)
+            output_path = os.path.join(save_dir, "1hop_network.png")
             
         # Collect nodes for subgraph
         subgraph_nodes = set(hop1_waters)
@@ -514,14 +613,31 @@ class PWINVisualizer:
         # Use spring layout because coordinate layout might separate distant components too much
         pos = nx.spring_layout(H, seed=42, k=0.8)
         
-        # Draw edges uniformly thick and orange to highlight the network
+        # Separate water edges from direct protein-ligand edges
+        water_edges = [(u, v) for u, v, d in H.edges(data=True) if d.get("bond_type") != "protein-ligand"]
+        pl_edges = [(u, v) for u, v, d in H.edges(data=True) if d.get("bond_type") == "protein-ligand"]
+        
+        # Draw water edges uniformly thick and orange to highlight the network
         nx.draw_networkx_edges(
             H, pos,
+            edgelist=water_edges,
             edge_color=BRIDGE_CHART_COLORS["bridge_1hop"],
             width=2.5,
             alpha=0.8,
             ax=ax
         )
+        
+        # Draw protein-ligand edges differently (dashed purple)
+        if pl_edges:
+            nx.draw_networkx_edges(
+                H, pos,
+                edgelist=pl_edges,
+                edge_color=BRIDGE_CHART_COLORS.get("protein_ligand", "#9467bd"),
+                width=2.0,
+                style="dashed",
+                alpha=0.6,
+                ax=ax
+            )
         
         # Get node visuals but scale them up for the zoomed view
         node_colors, node_sizes = _get_node_visuals(H)
@@ -569,7 +685,8 @@ class PWINVisualizer:
         legend_elements = [
             mpatches.Patch(color=NODE_COLORS["protein"], label="Protein Residue"),
             mpatches.Patch(color=BRIDGE_CHART_COLORS["bridge_1hop"], label="1-Hop Bridging Water"),
-            mpatches.Patch(color=NODE_COLORS["ligand"], label="Ligand")
+            mpatches.Patch(color=NODE_COLORS["ligand"], label="Ligand"),
+            Line2D([0], [0], color=BRIDGE_CHART_COLORS.get("protein_ligand", "#9467bd"), linestyle="--", linewidth=2.0, label="Direct Protein-Ligand")
         ]
         
         ax.legend(
