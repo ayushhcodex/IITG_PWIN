@@ -231,8 +231,8 @@ if __name__ == "__main__":
                 print(f"     Detail Chart : {results['comparison_detail_path']}")
             if results.get("comparison_html_path"):
                 print(f"     3D HTML      : {results['comparison_html_path']}")
-            if results.get("hop1_pml_path"):
-                print(f"     1-Hop PyMOL  : {results['hop1_pml_path']}")
+            if results.get("nhop_pml_path"):
+                print(f"     N-Hop PyMOL  : {results['nhop_pml_path']}")
             if results.get("pml_path"):
                 print(f"     Full PyMOL   : {results['pml_path']}")
             print()
