@@ -14,15 +14,19 @@ detection, graph construction, visualization).
 """
 
 import os
+import warnings
 import numpy as np
 import pandas as pd
 import MDAnalysis as mda
+
+# Suppress the harmless MDAnalysis warning about Deuterium (D)
+warnings.filterwarnings("ignore", message=".*Unknown element D found.*")
 
 from config import (
     OUTPUT_DIR,
     WATER_RESIDUE_NAMES,
     STANDARD_RESIDUES,
-    COMMON_IONS_AND_ARTIFACTS,
+    STANDARD_NUCLEIC_ACIDS,
 )
 
 
@@ -61,9 +65,8 @@ def _auto_detect_ligand_resnames(universe: mda.Universe) -> list:
 
         is_protein   = rname in STANDARD_RESIDUES
         is_water     = rname in WATER_RESIDUE_NAMES
-        is_artifact  = rname in COMMON_IONS_AND_ARTIFACTS
 
-        if not is_protein and not is_water and not is_artifact:
+        if not is_protein and not is_water:
             if rname not in found_ligands:
                 found_ligands.append(rname)
 
@@ -121,6 +124,15 @@ class PDBParser:
         """
         records = []
         for atom in atom_group:
+            # Smart element guessing for older PDBs where column 77-78 is blank
+            element = atom.element.strip().upper() if atom.element else ""
+            if not element:
+                name = atom.name.strip().upper()
+                # Strip leading numbers (e.g. "1H1" -> "H1")
+                name_alpha = name.lstrip("0123456789")
+                if name_alpha:
+                    element = name_alpha[0]
+                    
             records.append({
                 "atom_id":      int(atom.index),
                 "atom_name":    atom.name.strip(),
@@ -130,7 +142,7 @@ class PDBParser:
                 "x":            float(atom.position[0]),
                 "y":            float(atom.position[1]),
                 "z":            float(atom.position[2]),
-                "element":      atom.element.strip().upper() if atom.element else "",
+                "element":      element,
             })
 
         return pd.DataFrame(records)
@@ -139,17 +151,20 @@ class PDBParser:
 
     def _parse_protein(self) -> pd.DataFrame:
         """
-        Select all protein heavy atoms (no hydrogens) and return as DataFrame.
-        We exclude hydrogens because X-ray structures rarely have them, and
-        we apply distance-only H-bond criteria in that case.
+        Select all protein atoms (including hydrogens/deuteriums) and return as DataFrame.
         """
         print("[PDBParser] Extracting protein atoms...")
 
-        # Select protein atoms that are NOT hydrogen
-        protein_atoms = self.universe.select_atoms("protein and not type H")
+        # 1. Start with the default MDAnalysis 'protein' and 'nucleic' heuristics
+        # 2. Add an explicit fallback for any STANDARD_RESIDUES or STANDARD_NUCLEIC_ACIDS.
+        #    This catches molecules incorrectly listed as HETATM or lacking standard backbone bonds.
+        std_sel = " or ".join([f"resname {r}" for r in STANDARD_RESIDUES | STANDARD_NUCLEIC_ACIDS])
+        protein_atoms = self.universe.select_atoms(f"protein or nucleic or ({std_sel})")
 
         if len(protein_atoms) == 0:
-            raise ValueError("No protein atoms found in PDB file.")
+            found_resnames = list(set(res.resname.strip() for res in self.universe.residues))
+            raise ValueError(f"No protein atoms found in PDB file! The file only contains these residues: {found_resnames}. "
+                             f"Are you sure this is a protein and not DNA/RNA or a ligand-only file?")
 
         df = self._atoms_to_dataframe(protein_atoms)
 
@@ -170,13 +185,13 @@ class PDBParser:
     def _parse_water(self) -> pd.DataFrame:
         """
         Select crystallographic water molecules.
-        We take only the oxygen atom (position of the water is its oxygen).
+        Extracts all atoms (O, H, D) for neutron diffraction support.
         """
         print("[PDBParser] Extracting water molecules...")
 
         # Build a selection string from known water residue names
         water_sel = " or ".join([f"resname {w}" for w in WATER_RESIDUE_NAMES])
-        water_atoms = self.universe.select_atoms(f"({water_sel}) and name O*")
+        water_atoms = self.universe.select_atoms(f"({water_sel})")
 
         if len(water_atoms) == 0:
             print("  → No water molecules found (this is unusual for X-ray PDBs).")
@@ -251,7 +266,7 @@ class PDBParser:
 
     # ── PUBLIC METHOD — run the full parse ───────────────────────────────────
 
-    def parse(self):
+    def parse(self, output_dir: str = None):
         """
         Run the full parsing pipeline:
             1. Load the PDB into an MDAnalysis Universe
@@ -276,12 +291,28 @@ class PDBParser:
         self.water_df   = self._parse_water()
         self.ligand_df  = self._parse_ligand()
 
-        # ── Step 3: Save to CSV ───────────────────────────────────────────────
-        os.makedirs(OUTPUT_DIR, exist_ok=True)
+        # ── Enforce Mutual Exclusivity ────────────────────────────────────────
+        # A user-specified ligand might overlap with MDAnalysis's "protein" 
+        # selection (e.g. if the ligand is a peptide). Or a weird water might 
+        # be auto-detected as a ligand. To prevent self-loops and misclassified 
+        # edges (like ligand-ligand being called protein-ligand), we ensure 
+        # each atom belongs to exactly one DataFrame.
+        if not self.ligand_df.empty:
+            lig_atom_ids = set(self.ligand_df["atom_id"])
+            self.protein_df = self.protein_df[~self.protein_df["atom_id"].isin(lig_atom_ids)]
+            self.water_df = self.water_df[~self.water_df["atom_id"].isin(lig_atom_ids)]
+            
+        if not self.water_df.empty:
+            wat_atom_ids = set(self.water_df["atom_id"])
+            self.protein_df = self.protein_df[~self.protein_df["atom_id"].isin(wat_atom_ids)]
 
-        protein_out = os.path.join(OUTPUT_DIR, "protein_df.csv")
-        water_out   = os.path.join(OUTPUT_DIR, "water_df.csv")
-        ligand_out  = os.path.join(OUTPUT_DIR, "ligand_df.csv")
+        # ── Step 3: Save to CSV ───────────────────────────────────────────────
+        save_dir = output_dir if output_dir else OUTPUT_DIR
+        os.makedirs(save_dir, exist_ok=True)
+
+        protein_out = os.path.join(save_dir, "protein_df.csv")
+        water_out   = os.path.join(save_dir, "water_df.csv")
+        ligand_out  = os.path.join(save_dir, "ligand_df.csv")
 
         self.protein_df.to_csv(protein_out, index=False)
         self.water_df.to_csv(water_out,   index=False)
