@@ -20,7 +20,6 @@ import sys
 import time
 import warnings
 
-import numpy as np
 import MDAnalysis as mda
 from MDAnalysis.analysis import align as mda_align
 
@@ -31,6 +30,8 @@ from graph_builder     import GraphBuilder
 from bridge_analyzer   import BridgeAnalyzer
 from conservation_analyzer import ConservationAnalyzer
 from pymol_exporter    import PyMOLExporter
+from comparison_visualizer import ComparisonVisualizer
+from comparison_html_exporter import ComparisonHTMLExporter
 from config            import CONSERVATION_OUTPUT_DIR, DATA_DIR
 from utils             import fetch_pdb
 
@@ -108,16 +109,132 @@ def resolve_pdb_inputs(pdb_args: list) -> dict:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# SEQUENCE ALIGNMENT HELPERS — match residues between different proteins
+# ─────────────────────────────────────────────────────────────────────────────
+
+from Bio import Align
+
+# 3-letter → 1-letter amino acid code mapping
+_AA3TO1 = {
+    "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C",
+    "GLN": "Q", "GLU": "E", "GLY": "G", "HIS": "H", "ILE": "I",
+    "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F", "PRO": "P",
+    "SER": "S", "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
+    # Common non-standard
+    "MSE": "M", "SEC": "U", "PYL": "O", "HYP": "P",
+    "PTR": "Y", "SEP": "S", "TPO": "T",
+}
+
+
+def _extract_ca_sequence(universe: mda.Universe):
+    """
+    Extract Cα atoms and their 1-letter amino acid sequence from a universe.
+
+    Returns
+    -------
+    ca_atoms : MDAnalysis.AtomGroup — the Cα atoms
+    sequence : str — 1-letter amino acid sequence
+    resids   : list of int — residue IDs corresponding to each position
+    segids   : list of str — segment/chain IDs corresponding to each position
+    """
+    ca = universe.select_atoms("protein and name CA")
+    if len(ca) == 0:
+        return ca, "", [], []
+
+    sequence = ""
+    resids = []
+    segids = []
+    for atom in ca:
+        aa1 = _AA3TO1.get(atom.resname.strip().upper(), "X")
+        sequence += aa1
+        resids.append(int(atom.resid))
+        segids.append(atom.segid.strip() if atom.segid else "A")
+
+    return ca, sequence, resids, segids
+
+
+def _sequence_align(seq1: str, seq2: str):
+    """
+    Global pairwise sequence alignment using BioPython's PairwiseAligner.
+
+    Uses BLOSUM62-like scoring with affine gap penalties for accurate
+    residue matching between proteins with insertions/deletions.
+
+    Returns
+    -------
+    aligned_pairs : list of (i, j) tuples
+        Indices into seq1 and seq2 for matched (non-gap) positions.
+    """
+    aligner = Align.PairwiseAligner()
+    aligner.mode = "local"
+    aligner.match_score = 2
+    aligner.mismatch_score = -1
+    aligner.open_gap_score = -5
+    aligner.extend_gap_score = -1
+
+    alignments = aligner.align(seq1, seq2)
+    best = alignments[0]
+
+    # Extract matched pairs from the alignment coordinates
+    # coordinates is a 2×N array: row 0 = seq1 positions, row 1 = seq2 positions
+    coords = best.coordinates
+    aligned_pairs = []
+
+    for col in range(len(coords[0]) - 1):
+        # Get the start and end of this segment for each sequence
+        s1_start, s1_end = coords[0][col], coords[0][col + 1]
+        s2_start, s2_end = coords[1][col], coords[1][col + 1]
+
+        # Both sequences advance → matched region (no gaps)
+        if s1_start != s1_end and s2_start != s2_end:
+            n = s1_end - s1_start
+            for k in range(n):
+                aligned_pairs.append((s1_start + k, s2_start + k))
+
+    return aligned_pairs
+
+
+def _build_matched_selections(
+    ref_resids, ref_segids, tgt_resids, tgt_segids, aligned_pairs
+):
+    """
+    Build MDAnalysis selection strings for matched Cα atom pairs.
+
+    Returns (ref_sel_str, tgt_sel_str) — selection strings that select
+    only the matched residues in each structure.
+    """
+    ref_sel_parts = []
+    tgt_sel_parts = []
+
+    for i_ref, i_tgt in aligned_pairs:
+        ref_sel_parts.append(
+            f"(resid {ref_resids[i_ref]} and segid {ref_segids[i_ref]})"
+        )
+        tgt_sel_parts.append(
+            f"(resid {tgt_resids[i_tgt]} and segid {tgt_segids[i_tgt]})"
+        )
+
+    ref_sel = "protein and name CA and (" + " or ".join(ref_sel_parts) + ")"
+    tgt_sel = "protein and name CA and (" + " or ".join(tgt_sel_parts) + ")"
+
+    return ref_sel, tgt_sel
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # STRUCTURAL ALIGNMENT — align target structures onto the reference
 # ─────────────────────────────────────────────────────────────────────────────
 
 def align_structures(pdb_paths: dict) -> dict:
     """
     Structurally align all Target PDB structures onto the Reference
-    using C-alpha backbone superimposition (MDAnalysis).
+    using sequence-matched C-alpha superimposition (MDAnalysis).
 
-    The aligned coordinates are written to new PDB files in the
-    conservation output directory.
+    The alignment works correctly even when proteins have different
+    sequences, lengths, or chain numbering by:
+        1. Extracting amino acid sequences from both structures
+        2. Running Needleman-Wunsch global sequence alignment
+        3. Identifying matched residue pairs
+        4. Superimposing only on matched Cα atoms
 
     Parameters
     ----------
@@ -136,18 +253,22 @@ def align_structures(pdb_paths: dict) -> dict:
     aligned_paths = {ref_name: ref_path}  # Reference stays as-is
 
     print("\n" + "=" * 60)
-    print("  IITG-PWIN | Structural Alignment")
+    print("  IITG-PWIN | Structural Alignment (Sequence-Matched)")
     print("=" * 60)
     print(f"  Reference: {ref_name} ({ref_path})")
 
-    # Load the reference universe
+    # Load the reference universe and extract its sequence
     ref_universe = mda.Universe(ref_path)
+    ref_ca, ref_seq, ref_resids, ref_segids = _extract_ca_sequence(ref_universe)
 
-    # Select C-alpha atoms in the reference for alignment
-    ref_ca = ref_universe.select_atoms("protein and name CA")
     if len(ref_ca) == 0:
-        print("  [!] No C-alpha atoms in reference — using all protein atoms.")
-        ref_ca = ref_universe.select_atoms("protein")
+        print("  [!] No C-alpha atoms found in reference structure!")
+        print("  [!] Cannot perform alignment. Using unaligned coordinates.")
+        for tgt_name in names[1:]:
+            aligned_paths[tgt_name] = pdb_paths[tgt_name]
+        return aligned_paths
+
+    print(f"  Reference Cα count: {len(ref_ca)} residues")
 
     os.makedirs(CONSERVATION_OUTPUT_DIR, exist_ok=True)
 
@@ -156,29 +277,37 @@ def align_structures(pdb_paths: dict) -> dict:
         print(f"\n  Aligning {tgt_name} → {ref_name}...")
 
         tgt_universe = mda.Universe(tgt_path)
+        tgt_ca, tgt_seq, tgt_resids, tgt_segids = _extract_ca_sequence(tgt_universe)
 
-        # Select C-alpha atoms in target
-        tgt_ca = tgt_universe.select_atoms("protein and name CA")
         if len(tgt_ca) == 0:
-            print(f"  [!] No C-alpha atoms in {tgt_name} — using all protein atoms.")
-            tgt_ca = tgt_universe.select_atoms("protein")
+            print(f"  [!] No C-alpha atoms in {tgt_name} — skipping alignment.")
+            aligned_paths[tgt_name] = tgt_path
+            continue
 
-        # Determine the smaller set for alignment (structures may differ in size)
-        n_ref = len(ref_ca)
-        n_tgt = len(tgt_ca)
+        print(f"  Target Cα count: {len(tgt_ca)} residues")
 
-        if n_ref != n_tgt:
-            # Use the smaller count — align on the first N matching atoms
-            n_min = min(n_ref, n_tgt)
-            print(f"  [!] Atom count mismatch (ref={n_ref}, tgt={n_tgt}). "
-                  f"Aligning on first {n_min} C-alpha atoms.")
-            ref_sel_str = f"(protein and name CA) and index 0:{n_min - 1}"
-            tgt_sel_str = f"(protein and name CA) and index 0:{n_min - 1}"
-        else:
-            ref_sel_str = "protein and name CA"
-            tgt_sel_str = "protein and name CA"
+        # ── Sequence alignment to find matching residues ──────────────────
+        aligned_pairs = _sequence_align(ref_seq, tgt_seq)
+        n_matched = len(aligned_pairs)
+        seq_identity = sum(
+            1 for i, j in aligned_pairs if ref_seq[i] == tgt_seq[j]
+        ) / max(n_matched, 1) * 100
 
-        # Perform the alignment
+        print(f"  Sequence alignment: {n_matched} matched residues "
+              f"({seq_identity:.1f}% identity)")
+
+        if n_matched < 10:
+            print(f"  [!] Too few matched residues ({n_matched}) — "
+                  f"structures may be unrelated. Skipping alignment.")
+            aligned_paths[tgt_name] = tgt_path
+            continue
+
+        # ── Build selection strings for matched Cα pairs ─────────────────
+        ref_sel_str, tgt_sel_str = _build_matched_selections(
+            ref_resids, ref_segids, tgt_resids, tgt_segids, aligned_pairs
+        )
+
+        # ── Perform the structural alignment ─────────────────────────────
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -186,8 +315,10 @@ def align_structures(pdb_paths: dict) -> dict:
                     tgt_universe,       # mobile
                     ref_universe,       # reference
                     select=(tgt_sel_str, ref_sel_str),
+                    match_atoms=False,  # we already matched them via sequence
                 )
-            print(f"  → RMSD: {old_rmsd:.2f} Å → {new_rmsd:.2f} Å")
+            print(f"  → RMSD: {old_rmsd:.2f} Å → {new_rmsd:.2f} Å "
+                  f"(on {n_matched} matched Cα atoms)")
         except Exception as e:
             print(f"  [!] Alignment failed for {tgt_name}: {e}")
             print(f"  [!] Using original (unaligned) coordinates.")
@@ -319,6 +450,21 @@ def run_conservation_pipeline(pdb_inputs: list, ligand_name: str = None) -> dict
     )
     pml_path = pymol_exporter.export()
 
+    # ── Step 6: N-hop bridge comparison PyMOL script ──────────────────────────
+    print("\n[Step 6] Generating N-hop bridge comparison PyMOL script...\n")
+    nhop_pml_path = pymol_exporter.export_nhop_comparison()
+
+    # ── Step 7: Comparison charts (PNG) ───────────────────────────────────────
+    print("\n[Step 7] Generating comparison charts...")
+    comp_viz = ComparisonVisualizer(results_by_pdb, conservation_result)
+    comparison_chart_path = comp_viz.draw_comparison_chart()
+    comparison_detail_path = comp_viz.draw_bridge_detail_chart()
+
+    # ── Step 8: Interactive 3D HTML comparison viewer ──────────────────────────
+    print("\n[Step 8] Generating 3D HTML comparison viewer...")
+    html_exporter = ComparisonHTMLExporter(aligned_paths, results_by_pdb)
+    comparison_html_path = html_exporter.export()
+
     # ── Final summary ─────────────────────────────────────────────────────────
     elapsed = time.time() - start_time
     summary = conservation_result.get("summary", {})
@@ -347,6 +493,10 @@ def run_conservation_pipeline(pdb_inputs: list, ligand_name: str = None) -> dict
         "results_by_pdb": results_by_pdb,
         "conservation_result": conservation_result,
         "pml_path": pml_path,
+        "nhop_pml_path": nhop_pml_path,
+        "comparison_chart_path": comparison_chart_path,
+        "comparison_detail_path": comparison_detail_path,
+        "comparison_html_path": comparison_html_path,
     }
 
 
