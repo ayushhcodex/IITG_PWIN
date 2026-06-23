@@ -11,7 +11,7 @@ detects all hydrogen bonds between:
 
 Detection Rules (geometric criteria):
     ✔  Donor–Acceptor distance ≤ 3.5 Å  (always applied)
-    ✔  Donor–H–Acceptor angle  ≥ 120°   (applied only when H positions exist)
+    ✔  Donor–H–Acceptor angle  ≥ 120°   (applied only when H/D positions exist)
 
 All detected bonds are stored in a tidy edges.csv file where each row
 represents one graph edge.
@@ -27,12 +27,12 @@ from config import (
     HBOND_DISTANCE_CUTOFF,
     HBOND_ANGLE_CUTOFF,
     DONOR_ACCEPTOR_ELEMENTS,
+    ENFORCE_STRICT_ANGLES,
 )
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # HELPER — compute angle at the middle atom (vertex)  A–B–C → angle at B
-# ─────────────────────────────────────────────────────────────────────────────
+
 
 def _compute_angle(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
     """
@@ -111,7 +111,7 @@ class HBondDetector:
     Detects hydrogen bonds between protein/water/ligand atoms.
 
     The detector uses a KD-tree for fast distance-based candidate filtering,
-    then optionally checks angular constraints when hydrogen positions exist.
+    then checks angular constraints when hydrogen positions exist.
 
     Usage:
         detector = HBondDetector(protein_df, water_df, ligand_df)
@@ -138,6 +138,79 @@ class HBondDetector:
         # This will hold all detected H-bond edges
         self.edges_df = None
 
+        # Build a consolidated dataframe of H/D atoms for fast lookup
+        dfs_to_concat = [df for df in [self.protein_df, self.water_df, self.ligand_df] if not df.empty]
+        if dfs_to_concat:
+            all_atoms = pd.concat(dfs_to_concat, ignore_index=True)
+            def _get_elem(row):
+                elem = str(row.get("element", "")).strip().upper()
+                if elem: return elem
+                name = str(row.get("atom_name", "")).strip().lstrip("0123456789")
+                return name[0].upper() if name else ""
+
+            all_atoms["_elem"] = all_atoms.apply(_get_elem, axis=1)
+            self.h_atoms_df = all_atoms[all_atoms["_elem"].isin(["H", "D"])].copy()
+        else:
+            self.h_atoms_df = pd.DataFrame()
+
+    def _get_bonded_hydrogens(self, row: pd.Series) -> pd.DataFrame:
+        """Find H/D atoms belonging to the same residue and within 1.2 A."""
+        if self.h_atoms_df.empty:
+            return pd.DataFrame()
+
+        # Filter by residue first
+        res_h = self.h_atoms_df[
+            (self.h_atoms_df["residue_name"] == row["residue_name"]) &
+            (self.h_atoms_df["residue_id"] == row["residue_id"]) &
+            (self.h_atoms_df["chain_id"] == row["chain_id"])
+        ]
+        if res_h.empty:
+            return pd.DataFrame()
+
+        coords_heavy = np.array([row["x"], row["y"], row["z"]])
+        coords_h = res_h[["x", "y", "z"]].values.astype(float)
+
+        dists = np.linalg.norm(coords_h - coords_heavy, axis=1)
+        bonded = res_h.iloc[dists < 1.2]
+        return bonded
+
+    def _evaluate_hbond_geometry(self, heavy1: pd.Series, heavy2: pd.Series):
+        """
+        Evaluate which atom is the donor and the D-H-A angle.
+        Returns: (actual_donor, actual_acceptor, angle)
+        """
+        h1s = self._get_bonded_hydrogens(heavy1)
+        h2s = self._get_bonded_hydrogens(heavy2)
+
+        best_angle = np.nan
+        best_donor = heavy1
+        best_acceptor = heavy2
+
+        c1 = np.array([heavy1["x"], heavy1["y"], heavy1["z"]])
+        c2 = np.array([heavy2["x"], heavy2["y"], heavy2["z"]])
+
+        # Check heavy1 as donor
+        for _, h in h1s.iterrows():
+            ch = np.array([h["x"], h["y"], h["z"]])
+            ang = _compute_angle(c1, ch, c2)
+            if not np.isnan(ang):
+                if np.isnan(best_angle) or ang > best_angle:
+                    best_angle = ang
+                    best_donor = heavy1
+                    best_acceptor = heavy2
+
+        # Check heavy2 as donor
+        for _, h in h2s.iterrows():
+            ch = np.array([h["x"], h["y"], h["z"]])
+            ang = _compute_angle(c2, ch, c1)
+            if not np.isnan(ang):
+                if np.isnan(best_angle) or ang > best_angle:
+                    best_angle = ang
+                    best_donor = heavy2
+                    best_acceptor = heavy1
+
+        return best_donor, best_acceptor, best_angle
+
     # ── internal: pairwise distance search using KD-tree ─────────────────────
 
     def _find_pairs_within_cutoff(
@@ -149,14 +222,6 @@ class HBondDetector:
         """
         Efficiently find all atom pairs (one from df_a, one from df_b)
         whose donor-acceptor distance is ≤ cutoff Å.
-
-        Uses scipy's cKDTree for O(n log n) performance — much faster than
-        a naive O(n²) nested loop for large structures.
-
-        Returns
-        -------
-        List of tuples: (idx_a, idx_b, distance)
-            where idx_a and idx_b are integer positions in df_a and df_b.
         """
         if df_a.empty or df_b.empty:
             return []
@@ -164,14 +229,12 @@ class HBondDetector:
         coords_a = df_a[["x", "y", "z"]].values.astype(float)
         coords_b = df_b[["x", "y", "z"]].values.astype(float)
 
-        # Build a KD-tree on set B, then query from set A
         tree_b = cKDTree(coords_b)
         results = tree_b.query_ball_point(coords_a, r=cutoff)
 
         pairs = []
         for i, neighbors in enumerate(results):
             for j in neighbors:
-                # Skip self-pairs (can happen if df_a and df_b overlap)
                 if df_a.iloc[i]["atom_id"] == df_b.iloc[j]["atom_id"]:
                     continue
                 dist = float(np.linalg.norm(coords_a[i] - coords_b[j]))
@@ -189,17 +252,10 @@ class HBondDetector:
         bond_type:    str,
         angle:        float = np.nan,
     ) -> dict:
-        """
-        Assemble one row of the edges DataFrame.
+        passes_angle = True
+        if not np.isnan(angle):
+            passes_angle = angle >= HBOND_ANGLE_CUTOFF
 
-        Parameters
-        ----------
-        donor_row    : row from donor DataFrame
-        acceptor_row : row from acceptor DataFrame
-        distance     : D–A distance in Å
-        bond_type    : 'protein-water', 'water-water', or 'ligand-water'
-        angle        : D–H–A angle in degrees (NaN when no H positions)
-        """
         return {
             "donor_label":    donor_row["node_label"],
             "acceptor_label": acceptor_row["node_label"],
@@ -218,52 +274,50 @@ class HBondDetector:
             "distance_A":     round(distance, 3),
             "angle_deg":      round(angle, 2) if not np.isnan(angle) else np.nan,
             "bond_type":      bond_type,
+            "passes_angle_criteria": passes_angle,
         }
 
     # ── detect Protein ↔ Water bonds ─────────────────────────────────────────
 
     def _detect_protein_water(self) -> list:
-        """
-        Find all hydrogen bonds between protein donor/acceptor atoms
-        and water oxygen atoms.
-
-        Both the protein atom AND the water oxygen can act as donor or acceptor,
-        so we check both directions but record each pair only once.
-        """
         print("[HBondDetector] Detecting Protein ↔ Water H-bonds...")
 
-        # Filter protein to only donor/acceptor capable atoms
         prot_da = _filter_donor_acceptors(self.protein_df)
+        wat_da = _filter_donor_acceptors(self.water_df)
 
-        if prot_da.empty or self.water_df.empty:
+        if prot_da.empty or wat_da.empty:
             print("  → Skipped (no protein donors/acceptors or no water)")
             return []
 
-        # Find candidate pairs within the distance cutoff
         pairs = self._find_pairs_within_cutoff(
-            prot_da, self.water_df, HBOND_DISTANCE_CUTOFF
+            prot_da, wat_da, HBOND_DISTANCE_CUTOFF
         )
 
         edges = []
-        seen  = set()  # track (donor_label, acceptor_label) to avoid duplicates
+        seen  = set()
 
         for (i_prot, i_wat, dist) in pairs:
             prot_row = prot_da.iloc[i_prot]
-            wat_row  = self.water_df.iloc[i_wat]
+            wat_row  = wat_da.iloc[i_wat]
 
-            # Create a unique key for this residue-level pair
-            # (multiple atoms in the same residue may satisfy the cutoff)
             key = (prot_row["node_label"], wat_row["node_label"])
             if key in seen:
                 continue
             seen.add(key)
 
+            donor_row, acceptor_row, angle = self._evaluate_hbond_geometry(prot_row, wat_row)
+
             edge = self._make_edge(
-                donor_row=prot_row,
-                acceptor_row=wat_row,
+                donor_row=donor_row,
+                acceptor_row=acceptor_row,
                 distance=dist,
                 bond_type="protein-water",
+                angle=angle,
             )
+            
+            if ENFORCE_STRICT_ANGLES and not edge["passes_angle_criteria"]:
+                continue
+                
             edges.append(edge)
 
         print(f"  → {len(edges)} Protein–Water H-bonds detected")
@@ -272,19 +326,15 @@ class HBondDetector:
     # ── detect Water ↔ Water bonds ────────────────────────────────────────────
 
     def _detect_water_water(self) -> list:
-        """
-        Find hydrogen bonds between water molecules.
-
-        Since all water atoms in our DataFrame are oxygens, we simply look
-        for oxygen–oxygen distances ≤ 3.5 Å (the standard water H-bond criterion).
-        """
         print("[HBondDetector] Detecting Water ↔ Water H-bonds...")
 
-        if len(self.water_df) < 2:
+        wat_da = _filter_donor_acceptors(self.water_df)
+
+        if len(wat_da) < 2:
             print("  → Skipped (fewer than 2 water molecules)")
             return []
 
-        coords = self.water_df[["x", "y", "z"]].values.astype(float)
+        coords = wat_da[["x", "y", "z"]].values.astype(float)
         tree   = cKDTree(coords)
 
         edges = []
@@ -293,11 +343,10 @@ class HBondDetector:
         for i, neighbors in enumerate(tree.query_ball_point(coords, r=HBOND_DISTANCE_CUTOFF)):
             for j in neighbors:
                 if j <= i:
-                    # Avoid self-pairs and duplicate (i,j) / (j,i)
                     continue
 
-                wat_i = self.water_df.iloc[i]
-                wat_j = self.water_df.iloc[j]
+                wat_i = wat_da.iloc[i]
+                wat_j = wat_da.iloc[j]
 
                 key = (wat_i["node_label"], wat_j["node_label"])
                 if key in seen:
@@ -305,13 +354,19 @@ class HBondDetector:
                 seen.add(key)
 
                 dist = float(np.linalg.norm(coords[i] - coords[j]))
+                donor_row, acceptor_row, angle = self._evaluate_hbond_geometry(wat_i, wat_j)
 
                 edge = self._make_edge(
-                    donor_row=wat_i,
-                    acceptor_row=wat_j,
+                    donor_row=donor_row,
+                    acceptor_row=acceptor_row,
                     distance=dist,
                     bond_type="water-water",
+                    angle=angle,
                 )
+                
+                if ENFORCE_STRICT_ANGLES and not edge["passes_angle_criteria"]:
+                    continue
+
                 edges.append(edge)
 
         print(f"  → {len(edges)} Water–Water H-bonds detected")
@@ -320,63 +375,102 @@ class HBondDetector:
     # ── detect Ligand ↔ Water bonds ───────────────────────────────────────────
 
     def _detect_ligand_water(self) -> list:
-        """
-        Find hydrogen bonds between ligand donor/acceptor atoms
-        and water oxygen atoms.
-        """
         print("[HBondDetector] Detecting Ligand ↔ Water H-bonds...")
 
-        if self.ligand_df.empty or self.water_df.empty:
+        # Use ALL ligand heavy atoms (not just N/O/S) so metal ions like
+        # ZN, MG, FE etc. can form distance-based coordination bonds
+        lig_heavy = self.ligand_df[~self.ligand_df["element"].isin(["H", "D"])].copy() if not self.ligand_df.empty else self.ligand_df
+        wat_da = _filter_donor_acceptors(self.water_df)
+
+        if lig_heavy.empty or wat_da.empty:
             print("  → Skipped (no ligand or no water)")
             return []
 
-        # Filter ligand to only donor/acceptor capable atoms (N, O, S)
-        lig_da = _filter_donor_acceptors(self.ligand_df)
-
-        if lig_da.empty:
-            print("  → No donor/acceptor atoms in ligand")
-            return []
-
         pairs = self._find_pairs_within_cutoff(
-            lig_da, self.water_df, HBOND_DISTANCE_CUTOFF
+            lig_heavy, wat_da, HBOND_DISTANCE_CUTOFF
         )
 
         edges = []
         seen  = set()
 
         for (i_lig, i_wat, dist) in pairs:
-            lig_row = lig_da.iloc[i_lig]
-            wat_row = self.water_df.iloc[i_wat]
+            lig_row = lig_heavy.iloc[i_lig]
+            wat_row = wat_da.iloc[i_wat]
 
             key = (lig_row["node_label"], wat_row["node_label"])
             if key in seen:
                 continue
             seen.add(key)
 
+            donor_row, acceptor_row, angle = self._evaluate_hbond_geometry(lig_row, wat_row)
+
             edge = self._make_edge(
-                donor_row=lig_row,
-                acceptor_row=wat_row,
+                donor_row=donor_row,
+                acceptor_row=acceptor_row,
                 distance=dist,
                 bond_type="ligand-water",
+                angle=angle,
             )
+            
+            if ENFORCE_STRICT_ANGLES and not edge["passes_angle_criteria"]:
+                continue
+
             edges.append(edge)
 
         print(f"  → {len(edges)} Ligand–Water H-bonds detected")
         return edges
 
+    # ── detect Protein ↔ Ligand bonds ─────────────────────────────────────────
+
+    def _detect_protein_ligand(self) -> list:
+        print("[HBondDetector] Detecting Protein ↔ Ligand H-bonds...")
+
+        prot_da = _filter_donor_acceptors(self.protein_df)
+        # Use ALL ligand heavy atoms (not just N/O/S) so metal ions like
+        # ZN, MG, FE etc. can form distance-based coordination bonds
+        lig_heavy = self.ligand_df[~self.ligand_df["element"].isin(["H", "D"])].copy() if not self.ligand_df.empty else self.ligand_df
+
+        if prot_da.empty or lig_heavy.empty:
+            print("  → Skipped (no protein or no ligand)")
+            return []
+
+        pairs = self._find_pairs_within_cutoff(
+            prot_da, lig_heavy, HBOND_DISTANCE_CUTOFF
+        )
+
+        edges = []
+        seen  = set()
+
+        for (i_prot, i_lig, dist) in pairs:
+            prot_row = prot_da.iloc[i_prot]
+            lig_row = lig_heavy.iloc[i_lig]
+
+            key = (prot_row["node_label"], lig_row["node_label"])
+            if key in seen or prot_row["node_label"] == lig_row["node_label"]:
+                continue
+            seen.add(key)
+
+            donor_row, acceptor_row, angle = self._evaluate_hbond_geometry(prot_row, lig_row)
+
+            edge = self._make_edge(
+                donor_row=donor_row,
+                acceptor_row=acceptor_row,
+                distance=dist,
+                bond_type="protein-ligand",
+                angle=angle,
+            )
+            
+            if ENFORCE_STRICT_ANGLES and not edge["passes_angle_criteria"]:
+                continue
+
+            edges.append(edge)
+
+        print(f"  → {len(edges)} Protein–Ligand H-bonds detected")
+        return edges
+
     # ── PUBLIC METHOD — run full detection ────────────────────────────────────
 
-    def detect(self) -> pd.DataFrame:
-        """
-        Run all three detection routines and combine results into one
-        edges DataFrame. Saves results to output/edges.csv.
-
-        Returns
-        -------
-        pd.DataFrame with columns:
-            donor_label, acceptor_label, donor_resname, acceptor_resname,
-            donor_resid, acceptor_resid, distance_A, angle_deg, bond_type
-        """
+    def detect(self, output_dir: str = None) -> pd.DataFrame:
         print("\n" + "="*60)
         print("  IITG-PWIN | Step 2: Hydrogen Bond Detection")
         print(f"  Cutoff: {HBOND_DISTANCE_CUTOFF} Å | "
@@ -385,35 +479,36 @@ class HBondDetector:
 
         all_edges = []
 
-        # Run each detection category
         all_edges.extend(self._detect_protein_water())
         all_edges.extend(self._detect_water_water())
         all_edges.extend(self._detect_ligand_water())
+        all_edges.extend(self._detect_protein_ligand())
 
-        # Compile into a single DataFrame
         if all_edges:
             self.edges_df = pd.DataFrame(all_edges)
         else:
-            # Return an empty DataFrame with the correct schema
             self.edges_df = pd.DataFrame(columns=[
                 "donor_label", "acceptor_label",
                 "donor_resname", "acceptor_resname",
                 "donor_resid", "acceptor_resid",
                 "distance_A", "angle_deg", "bond_type",
+                "passes_angle_criteria"
             ])
 
-        # Save to CSV
-        os.makedirs(OUTPUT_DIR, exist_ok=True)
-        edges_out = os.path.join(OUTPUT_DIR, "edges.csv")
+        save_dir = output_dir if output_dir else OUTPUT_DIR
+        os.makedirs(save_dir, exist_ok=True)
+        edges_out = os.path.join(save_dir, "edges.csv")
         self.edges_df.to_csv(edges_out, index=False)
 
-        # Print a tidy summary
         print(f"\n[HBondDetector] Summary:")
         print(f"  Total H-bonds detected : {len(self.edges_df)}")
 
         if not self.edges_df.empty:
             for btype, grp in self.edges_df.groupby("bond_type"):
                 print(f"    {btype:<20}: {len(grp)} bonds")
+                if "passes_angle_criteria" in grp:
+                    passed = grp["passes_angle_criteria"].sum()
+                    print(f"      - {passed} passed strict angle criteria")
 
         print(f"  Edges saved to: {edges_out}")
         print("="*60 + "\n")
