@@ -3,7 +3,7 @@ comparison_html_exporter.py — Multi-PDB 3Dmol.js Comparison Viewer
 ===================================================================
 
 Generates a self-contained HTML file that overlays multiple aligned PDB
-structures in a single 3Dmol.js viewer and highlights 1-hop water bridges
+structures in a single 3Dmol.js viewer and highlights N-hop water bridges
 for each structure with distinct colours.
 
 Part of the IITG-PWIN conservation analysis pipeline.
@@ -36,8 +36,7 @@ class ComparisonHTMLExporter:
             {pdb_name: absolute_path_to_aligned_pdb_file}
         results_by_pdb : dict
             Each key is a PDB name.  Each value has:
-              - bridge_info : dict with 'hop1_bridges' (set of water labels
-                like 'WAT_301_A') and 'df_report' (DataFrame)
+              - bridge_info : dict with 'hop_sets' (dict of N-hop sets)
               - edges_df    : DataFrame with donor_label, acceptor_label,
                 donor_x, donor_y, donor_z, acceptor_x, acceptor_y,
                 acceptor_z, distance_A
@@ -80,7 +79,7 @@ class ComparisonHTMLExporter:
         ----------
         output_path : str, optional
             Where to write the file.  Defaults to
-            ``output/conservation/1hop_comparison_3d.html``.
+            ``output/conservation/nhop_comparison_3d.html``.
 
         Returns
         -------
@@ -90,7 +89,7 @@ class ComparisonHTMLExporter:
         if output_path is None:
             os.makedirs(CONSERVATION_OUTPUT_DIR, exist_ok=True)
             output_path = os.path.join(
-                CONSERVATION_OUTPUT_DIR, "1hop_comparison_3d.html"
+                CONSERVATION_OUTPUT_DIR, "nhop_comparison_3d.html"
             )
 
         print("\n" + "=" * 60)
@@ -117,12 +116,16 @@ class ComparisonHTMLExporter:
             escaped = self._escape_for_js(raw)
             pdb_blocks_js += f"            `{escaped}`,\n"
 
-            # Retrieve 1-hop bridge set and edges
+            # Retrieve N-hop bridge sets and edges
             info = self.results_by_pdb[pdb_name]
-            hop1_bridges = info["bridge_info"].get("hop1_bridges", set())
+            hop_sets = info["bridge_info"].get("hop_sets", {})
+            all_bridges = set()
+            for h, bset in hop_sets.items():
+                all_bridges.update(bset)
+                
             edges_df = info.get("edges_df", pd.DataFrame())
 
-            n_bridges = len(hop1_bridges)
+            n_bridges = len(all_bridges)
 
             # ---- Toggle button ----
             active_class = " active" if idx == 0 else ""
@@ -151,14 +154,14 @@ class ComparisonHTMLExporter:
 
             # Note: We removed js_styles generation here. It is handled entirely by rebuildStyles() now.
 
-            # ---- H-bond dashes for edges touching 1-hop waters -----------
-            if not edges_df.empty and len(hop1_bridges) > 0:
+            # ---- H-bond dashes for edges touching bridge waters -----------
+            if not edges_df.empty and len(all_bridges) > 0:
                 for _, edge in edges_df.iterrows():
                     donor_lbl = str(edge.get("donor_label", ""))
                     acceptor_lbl = str(edge.get("acceptor_label", ""))
 
-                    # At least one end must be a 1-hop bridge water
-                    if donor_lbl not in hop1_bridges and acceptor_lbl not in hop1_bridges:
+                    # At least one end must be a bridge water
+                    if donor_lbl not in all_bridges and acceptor_lbl not in all_bridges:
                         continue
 
                     dx = edge.get("donor_x")
@@ -189,7 +192,7 @@ class ComparisonHTMLExporter:
 <html>
 <head>
     <meta charset="utf-8">
-    <title>IITG-PWIN | 1-Hop Bridge Comparison</title>
+    <title>IITG-PWIN | N-Hop Bridge Comparison</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
     <script src="https://3Dmol.org/build/3Dmol-min.js"></script>
     <style>
@@ -330,12 +333,12 @@ class ComparisonHTMLExporter:
 
     <!-- ---- Info panel ---- -->
     <div id="info-panel">
-        <h2>PWIN 1-Hop Bridge Comparison</h2>
+        <h2>PWIN N-Hop Bridge Comparison</h2>
         <p class="subtitle">Multi-structure overlay</p>
 
         <div class="section-label">Structures</div>
 {legend_items_html}
-        <div class="section-label">1-Hop Bridges</div>
+        <div class="section-label">Bridging Waters</div>
 {bridge_counts_html}
         <div class="controls-hint">
             <strong>Left Click:</strong> Rotate<br>
@@ -375,6 +378,28 @@ class ComparisonHTMLExporter:
 {js_bonds}
             // 5. Apply per-model styles for the initially visible models
             rebuildStyles();
+
+            // Hover labels to show residue information
+            viewer.setHoverable({{}}, true, 
+                function(atom, viewer, event, container) {{
+                    if (!atom.label) {{
+                        var text = atom.resn + " " + atom.resi + (atom.chain ? ":" + atom.chain : "");
+                        atom.label = viewer.addLabel(text, {{
+                            position: atom, 
+                            backgroundColor: 'rgba(0,0,0,0.8)', 
+                            fontColor: 'white', 
+                            fontSize: 14, 
+                            backgroundOpacity: 0.8
+                        }});
+                    }}
+                }},
+                function(atom, viewer) {{
+                    if (atom.label) {{
+                        viewer.removeLabel(atom.label);
+                        delete atom.label;
+                    }}
+                }}
+            );
 
             // 6. Render
             viewer.zoomTo();
@@ -450,7 +475,10 @@ def _build_reapply_js(pdb_names, results_by_pdb) -> str:
     for idx, pdb_name in enumerate(pdb_names):
         color = _STRUCTURE_COLORS[idx % len(_STRUCTURE_COLORS)]
         info = results_by_pdb[pdb_name]
-        hop1_bridges = info["bridge_info"].get("hop1_bridges", set())
+        hop_sets = info["bridge_info"].get("hop_sets", {})
+        all_bridges = set()
+        for h, bset in hop_sets.items():
+            all_bridges.update(bset)
 
         guard_open = f"            if (modelVisible[{idx}]) {{"
         guard_close = "            }"
@@ -470,8 +498,8 @@ def _build_reapply_js(pdb_names, results_by_pdb) -> str:
             f"{{cross: {{hidden: true}}}});"
         )
 
-        # Show 1-hop bridge waters
-        for wlabel in sorted(hop1_bridges):
+        # Show bridge waters
+        for wlabel in sorted(all_bridges):
             parsed = ComparisonHTMLExporter._parse_water_label(wlabel)
             if parsed is None:
                 continue
