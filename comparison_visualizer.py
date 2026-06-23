@@ -115,17 +115,24 @@ class ComparisonVisualizer:
         Returns
         -------
         pd.DataFrame
-            Columns: ``pdb, exclusive_pw, exclusive_lw, bridge_1hop, bridge_2hop``
+            Columns: ``pdb, exclusive_pw, exclusive_lw, bridge_allhop``
         """
         rows = []
         for pdb in self.pdb_names:
             stats = self.results_by_pdb[pdb]["bridge_info"]["stats"]
+            
+            bridge_1hop = stats.get("n_1hop_waters", 0)
+            bridge_2hop = stats.get("n_2hop_waters", 0)
+            bridge_allhop = sum(stats.get("nhop_counts", {}).values())
+            if bridge_allhop == 0:
+                bridge_allhop = bridge_1hop + bridge_2hop
+                
             rows.append({
                 "pdb":          pdb,
                 "exclusive_pw": stats.get("n_exclusive_pw", 0),
                 "exclusive_lw": stats.get("n_exclusive_lw", 0),
-                "bridge_1hop":  stats.get("n_1hop_waters", 0),
-                "bridge_2hop":  stats.get("n_2hop_waters", 0),
+                "bridge_allhop": bridge_allhop,
+                "protein_ligand": stats.get("n_protein_ligand", 0),
             })
         return pd.DataFrame(rows)
 
@@ -154,8 +161,8 @@ class ComparisonVisualizer:
             counts = {}
 
             if not df_report.empty and "classification" in df_report.columns:
-                hop1_rows = df_report[df_report["classification"] == "1-Hop Bridge"]
-                for _, row in hop1_rows.iterrows():
+                hop_rows = df_report[df_report["classification"].astype(str).str.contains("-Hop Bridge")]
+                for _, row in hop_rows.iterrows():
                     partners = _parse_partners(row.get("protein_partners", ""))
                     for partner in partners:
                         counts[partner] = counts.get(partner, 0) + 1
@@ -255,13 +262,13 @@ class ComparisonVisualizer:
             Absolute path to the saved PNG file.
         """
         print("\n" + "=" * 60)
-        print("  IITG-PWIN | Comparison Chart: 1-Hop Bridges")
+        print("  IITG-PWIN | Comparison Chart: N-Hop Bridges")
         print("=" * 60)
 
         if output_path is None:
             os.makedirs(CONSERVATION_OUTPUT_DIR, exist_ok=True)
             output_path = os.path.join(
-                CONSERVATION_OUTPUT_DIR, "1hop_comparison.png"
+                CONSERVATION_OUTPUT_DIR, "nhop_comparison.png"
             )
 
         stats_df = self._collect_stats()
@@ -283,7 +290,7 @@ class ComparisonVisualizer:
 
         title_str = " vs ".join(self.pdb_names)
         fig.suptitle(
-            f"1-Hop Water Bridge Comparison — {title_str}",
+            f"N-Hop Water Bridge Comparison — {title_str}",
             fontsize=16, fontweight="bold", y=0.97,
         )
 
@@ -292,13 +299,13 @@ class ComparisonVisualizer:
         # ─────────────────────────────────────────────────────────────────
         print("[ComparisonVisualizer] Drawing Panel A — Classification breakdown ...")
 
-        categories = ["Excl. P–W", "Excl. L–W", "1-Hop", "2-Hop"]
-        cat_keys   = ["exclusive_pw", "exclusive_lw", "bridge_1hop", "bridge_2hop"]
+        categories = ["Excl. P–W", "Excl. L–W", "Bridging\nWaters", "Dir. P-L"]
+        cat_keys   = ["exclusive_pw", "exclusive_lw", "bridge_allhop", "protein_ligand"]
         cat_colors = [
             BRIDGE_CHART_COLORS["exclusive_pw"],
             BRIDGE_CHART_COLORS["exclusive_lw"],
-            BRIDGE_CHART_COLORS["bridge_1hop"],
-            BRIDGE_CHART_COLORS["bridge_2hop"],
+            BRIDGE_CHART_COLORS.get("bridge_1hop", "#ff7f0e"),
+            BRIDGE_CHART_COLORS["protein_ligand"],
         ]
 
         n_pdbs = len(self.pdb_names)
@@ -346,16 +353,16 @@ class ComparisonVisualizer:
         )
 
         # ─────────────────────────────────────────────────────────────────
-        # Panel B — Focused 1-Hop Bar Chart
+        # Panel B — Focused N-Hop Bar Chart
         # ─────────────────────────────────────────────────────────────────
-        print("[ComparisonVisualizer] Drawing Panel B — 1-Hop count comparison ...")
+        print("[ComparisonVisualizer] Drawing Panel B — N-Hop count comparison ...")
 
         x_pdbs = np.arange(n_pdbs)
-        hop1_values = [int(stats_df[stats_df["pdb"] == p].iloc[0]["bridge_1hop"]) for p in self.pdb_names]
+        hop_values = [int(stats_df[stats_df["pdb"] == p].iloc[0]["bridge_allhop"]) for p in self.pdb_names]
         bar_colors = [COMPARISON_COLORS[i % len(COMPARISON_COLORS)] for i in range(n_pdbs)]
 
         bars_b = ax_b.bar(
-            x_pdbs, hop1_values, 0.55,
+            x_pdbs, hop_values, 0.55,
             color=bar_colors,
             edgecolor="black", linewidth=0.6,
             zorder=3,
@@ -364,8 +371,8 @@ class ComparisonVisualizer:
 
         ax_b.set_xticks(x_pdbs)
         ax_b.set_xticklabels(self.pdb_names, fontsize=11, fontweight="bold")
-        ax_b.set_title("1-Hop Bridge Count Comparison", fontsize=13, fontweight="bold", pad=10)
-        self._style_axis(ax_b, ylabel="Number of 1-Hop Waters")
+        ax_b.set_title("N-Hop Bridge Count Comparison", fontsize=13, fontweight="bold", pad=10)
+        self._style_axis(ax_b, ylabel="Number of Bridging Waters")
 
         # ─────────────────────────────────────────────────────────────────
         # Panel C — Residue × PDB Heatmap
@@ -373,17 +380,17 @@ class ComparisonVisualizer:
         print("[ComparisonVisualizer] Drawing Panel C — Residue heatmap ...")
 
         if matrix.size == 0 or len(residue_labels) == 0:
-            # No 1-hop bridges across any PDB — show an informational message
+            # No bridging waters across any PDB — show an informational message
             ax_c.text(
                 0.5, 0.5,
-                "No 1-Hop bridges detected in any structure.\n"
+                "No N-Hop bridges detected in any structure.\n"
                 "Heatmap cannot be generated.",
                 ha="center", va="center",
                 fontsize=14, color="#555555",
                 transform=ax_c.transAxes,
             )
             ax_c.set_title(
-                "Protein Residue Involvement in 1-Hop Bridges",
+                "Protein Residue Involvement in N-Hop Bridges",
                 fontsize=13, fontweight="bold", pad=10,
             )
             ax_c.axis("off")
@@ -417,7 +424,7 @@ class ComparisonVisualizer:
             ax_c.set_yticklabels(residue_labels, fontsize=9)
 
             ax_c.set_title(
-                "Protein Residue Involvement in 1-Hop Bridges",
+                "Protein Residue Involvement in N-Hop Bridges",
                 fontsize=13, fontweight="bold", pad=10,
             )
             ax_c.set_xlabel("PDB Structure", fontsize=11, fontweight="bold")
@@ -425,7 +432,7 @@ class ComparisonVisualizer:
 
             # Colour bar
             cbar = fig.colorbar(im, ax=ax_c, fraction=0.025, pad=0.02)
-            cbar.set_label("No. of 1-Hop Bridges", fontsize=10)
+            cbar.set_label("No. of Bridging Waters", fontsize=10)
 
         # ── Save ──────────────────────────────────────────────────────────
         plt.savefig(output_path, dpi=FIGURE_DPI, bbox_inches="tight",
@@ -463,13 +470,13 @@ class ComparisonVisualizer:
             Absolute path to the saved PNG file.
         """
         print("\n" + "=" * 60)
-        print("  IITG-PWIN | Bridge Detail Chart: 1-Hop Bridges")
+        print("  IITG-PWIN | Bridge Detail Chart: N-Hop Bridges")
         print("=" * 60)
 
         if output_path is None:
             os.makedirs(CONSERVATION_OUTPUT_DIR, exist_ok=True)
             output_path = os.path.join(
-                CONSERVATION_OUTPUT_DIR, "1hop_bridge_details.png"
+                CONSERVATION_OUTPUT_DIR, "nhop_bridge_details.png"
             )
 
         # ── Collect detail rows per PDB ───────────────────────────────────
@@ -483,9 +490,9 @@ class ComparisonVisualizer:
             rows = []
 
             if not df_report.empty and "classification" in df_report.columns:
-                hop1_rows = df_report[df_report["classification"] == "1-Hop Bridge"]
+                hop_rows = df_report[df_report["classification"].astype(str).str.contains("-Hop Bridge")]
 
-                for _, row in hop1_rows.iterrows():
+                for _, row in hop_rows.iterrows():
                     water = row["water_label"]
                     p_partners = _parse_partners(row.get("protein_partners", ""))
                     l_partners = _parse_partners(row.get("ligand_partners", ""))
@@ -517,7 +524,7 @@ class ComparisonVisualizer:
 
         title_str = " vs ".join(self.pdb_names)
         fig.suptitle(
-            f"1-Hop Bridge Details — {title_str}",
+            f"N-Hop Bridge Details — {title_str}",
             fontsize=15, fontweight="bold", y=0.98,
         )
 
@@ -531,7 +538,7 @@ class ComparisonVisualizer:
             if not detail_rows:
                 ax.text(
                     0.5, 0.5,
-                    f"{pdb}\n\nNo 1-Hop Bridges",
+                    f"{pdb}\n\nNo N-Hop Bridges",
                     ha="center", va="center",
                     fontsize=13, color="#888888",
                     transform=ax.transAxes,
