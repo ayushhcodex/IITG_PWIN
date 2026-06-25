@@ -132,6 +132,8 @@ class BridgeAnalyzer:
         # Fallbacks for backwards compatibility (used by other modules temporarily)
         hop1_bridges = self.hop_sets.get(1, set())
         hop2_bridges = self.hop_sets.get(2, set())
+        hop3_bridges = self.hop_sets.get(3, set())
+        hop4_bridges = self.hop_sets.get(4, set())
 
         # 4. Build the summary stats dictionary
         n_protein_ligand = sum(1 for u, v, d in self.G.edges(data=True) if d.get("bond_type") == "protein-ligand")
@@ -145,6 +147,8 @@ class BridgeAnalyzer:
         # Inject old keys for legacy code compatibility
         stats["n_1hop_waters"] = len(hop1_bridges)
         stats["n_2hop_waters"] = len(hop2_bridges)
+        stats["n_3hop_waters"] = len(hop3_bridges)
+        stats["n_4hop_waters"] = len(hop4_bridges)
         stats["n_2hop_pairs"] = 0  # Deprecated but kept for safety
 
         print(f"  → Exclusive Protein-Water    : {stats['n_exclusive_pw']} waters")
@@ -181,6 +185,8 @@ class BridgeAnalyzer:
         self.df_report = df_report
         self.hop1_bridges = hop1_bridges
         self.hop2_bridges = hop2_bridges
+        self.hop3_bridges = hop3_bridges
+        self.hop4_bridges = hop4_bridges
 
         print("="*60 + "\n")
         return {
@@ -188,5 +194,7 @@ class BridgeAnalyzer:
             "df_report": df_report,
             "hop1_bridges": hop1_bridges,
             "hop2_bridges": hop2_bridges,
+            "hop3_bridges": hop3_bridges,
+            "hop4_bridges": hop4_bridges,
             "hop_sets": self.hop_sets
         }

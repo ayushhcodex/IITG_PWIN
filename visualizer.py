@@ -196,20 +196,19 @@ class PWINVisualizer:
         ))
 
         if bridge_info is not None:
-            hop1_len = len(bridge_info.get("hop1_bridges", set()))
-            hop2_len = len(bridge_info.get("hop2_bridges", set()))
-            if hop1_len > 0:
-                legend_elements.append(mpatches.Patch(
-                    color=BRIDGE_CHART_COLORS["bridge_1hop"],
-                    label=f"1-Hop Bridging Water (n={hop1_len})"
-                ))
-            if hop2_len > 0:
-                legend_elements.append(mpatches.Patch(
-                    facecolor="none",
-                    edgecolor=BRIDGE_CHART_COLORS["bridge_2hop"],
-                    linewidth=2,
-                    label=f"2-Hop Bridging Water (n={hop2_len})"
-                ))
+            hop_levels = [
+                (1, "1-Hop", BRIDGE_CHART_COLORS.get("bridge_1hop", "#ff7f0e")),
+                (2, "2-Hop", BRIDGE_CHART_COLORS.get("bridge_2hop", "#2ca02c")),
+                (3, "3-Hop", BRIDGE_CHART_COLORS.get("bridge_3hop", "#e377c2")),
+                (4, "4-Hop", BRIDGE_CHART_COLORS.get("bridge_4hop", "#8c564b")),
+            ]
+            for hop_num, hop_label, hop_color in hop_levels:
+                nodes = bridge_info.get(f"hop{hop_num}_bridges", set())
+                if len(nodes) > 0:
+                    legend_elements.append(mpatches.Patch(
+                        color=hop_color,
+                        label=f"{hop_label} Bridging Water (n={len(nodes)})"
+                    ))
 
         # ── Edge type legend ──────────────────────────────────────────────────
         for btype, style in EDGE_STYLES.items():
@@ -357,22 +356,36 @@ class PWINVisualizer:
             # Only highlight waters that are actually in the pruned graph
             hop1 = hop1.intersection(G_draw.nodes())
             hop2 = hop2.intersection(G_draw.nodes())
+            # Highlight N-hop Bridges using Color + Size Scaling
+            bridge_sizes = {
+                1: {"nodes": bridge_info.get("hop1_bridges", set()), "color": BRIDGE_CHART_COLORS.get("bridge_1hop", "#ff7f0e"), "size": 250},
+                2: {"nodes": bridge_info.get("hop2_bridges", set()), "color": BRIDGE_CHART_COLORS.get("bridge_2hop", "#2ca02c"), "size": 180},
+                3: {"nodes": bridge_info.get("hop3_bridges", set()), "color": BRIDGE_CHART_COLORS.get("bridge_3hop", "#e377c2"), "size": 120},
+                4: {"nodes": bridge_info.get("hop4_bridges", set()), "color": BRIDGE_CHART_COLORS.get("bridge_4hop", "#8c564b"), "size": 80},
+            }
             
-            # Highlight 1-hop
+            # Draw larger nodes (smaller hops) first so they sit underneath smaller ones if they overlap?
+            # Actually, closer waters should probably be drawn on top so they are not obscured.
+            # So we draw hop 4, 3, 2, 1.
+            for hop_level in sorted(bridge_sizes.keys(), reverse=True):
+                conf = bridge_sizes[hop_level]
+                nodes = conf["nodes"].intersection(G_draw.nodes())
+                if nodes:
+                    nx.draw_networkx_nodes(
+                        G_draw, pos,
+                        nodelist=list(nodes),
+                        node_color=conf["color"],
+                        node_size=conf["size"],
+                        edgecolors="white",
+                        linewidths=1.0,
+                        ax=ax
+                    )
+            
+            # Highlight edges connected to 1-hop waters
+            hop1 = bridge_sizes[1]["nodes"].intersection(G_draw.nodes())
             if hop1:
-                nx.draw_networkx_nodes(
-                    G_draw, pos,
-                    nodelist=list(hop1),
-                    node_color=BRIDGE_CHART_COLORS["bridge_1hop"],
-                    node_size=NODE_SIZES["water"] * 1.5,
-                    edgecolors="white",
-                    linewidths=1.0,
-                    ax=ax
-                )
-                
-                # Highlight edges connected to 1-hop waters
                 hop1_edges = [
-                    (u, v) for u, v in self.G.edges()
+                    (u, v) for u, v in G_draw.edges()
                     if u in hop1 or v in hop1
                 ]
                 if hop1_edges:
@@ -384,17 +397,6 @@ class PWINVisualizer:
                         alpha=0.9,
                         ax=ax
                     )
-            # Highlight 2-hop
-            if hop2:
-                nx.draw_networkx_nodes(
-                    G_draw, pos,
-                    nodelist=list(hop2),
-                    node_color="none",
-                    node_size=NODE_SIZES["water"] * 2.5,
-                    edgecolors=BRIDGE_CHART_COLORS["bridge_2hop"],
-                    linewidths=2.0,
-                    ax=ax
-                )
 
         # ── Draw labels ───────────────────────────────────────────────────────
         self._draw_labels(pos, ax, G_draw)
@@ -403,11 +405,13 @@ class PWINVisualizer:
         legend_elements = self._build_legend(bridge_info)
         legend = ax.legend(
             handles       = legend_elements,
-            loc           = "upper left",
+            loc           = "lower center",
+            bbox_to_anchor= (0.5, -0.05),
+            ncol          = 4,
             framealpha    = 0.9,
             facecolor     = "#FFFFFF",
             edgecolor     = "#AAAAAA",
-            fontsize      = 9,
+            fontsize      = 10,
             labelcolor    = "black",
         )
 
@@ -516,8 +520,12 @@ class PWINVisualizer:
                 color = BRIDGE_CHART_COLORS.get("bridge_1hop", "#ff7f0e")
             elif hop == 2:
                 color = BRIDGE_CHART_COLORS.get("bridge_2hop", "#2ca02c")
+            elif hop == 3:
+                color = BRIDGE_CHART_COLORS.get("bridge_3hop", "#e377c2")
+            elif hop == 4:
+                color = BRIDGE_CHART_COLORS.get("bridge_4hop", "#8c564b")
             else:
-                # Dynamic color for 3+ hop
+                # Dynamic color for 5+ hop
                 intensity = min(1.0, 0.4 + (hop / (max_hop + 2)) * 0.6)
                 color = cmap(intensity)
                 

@@ -110,6 +110,8 @@ BRIDGE_CHART_COLORS = {
     "exclusive_lw": "#d62728",  # Brick Red
     "bridge_1hop":  "#ff7f0e",  # Safety Orange
     "bridge_2hop":  "#2ca02c",  # Cooked Asparagus Green
+    "bridge_3hop":  "#e377c2",  # Raspberry Pink
+    "bridge_4hop":  "#8c564b",  # Chestnut Brown
     "protein_ligand": "#9467bd", # Purple
 }
 
@@ -124,7 +126,7 @@ BRIDGE_CHART_SIZE = (8, 6)
 CONSERVATION_WATER_CUTOFF = 1.5  # Å
 
 # Output subdirectory for multi-PDB conservation results
-CONSERVATION_OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output", "conservation")
+CONSERVATION_OUTPUT_DIR = os.path.join(OUTPUT_DIR, "conservation")
 
 # PyMOL color names for conserved water visualization
 PYMOL_COLORS = {

@@ -200,23 +200,23 @@ class ComparisonHTMLExporter:
         body {{
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
             overflow: hidden;
-            background: #0f0f0f;
+            background: #ffffff;
         }}
 
         /* ---- header bar ---- */
         #header {{
             height: 56px;
-            background: #1a1a2e;
+            background: #f8f9fa;
             display: flex;
             align-items: center;
             padding: 0 24px;
             gap: 12px;
             z-index: 20;
             position: relative;
-            box-shadow: 0 2px 12px rgba(0,0,0,0.5);
+            box-shadow: 0 2px 12px rgba(0,0,0,0.1);
         }}
         #header .title {{
-            color: #e0e0e0;
+            color: #1e293b;
             font-size: 15px;
             font-weight: 600;
             margin-right: 20px;
@@ -245,64 +245,73 @@ class ComparisonHTMLExporter:
             opacity: 0.85;
         }}
 
-        /* ---- viewer ---- */
-        #viewer-container {{
-            width: 100vw;
+        /* ---- viewer layout ---- */
+        #main-content {{
+            display: flex;
+            flex-direction: column;
             height: calc(100vh - 56px);
+            width: 100vw;
+        }}
+
+        #viewer-container {{
+            flex-grow: 1;
+            width: 100vw;
             position: relative;
         }}
 
-        /* ---- info panel (glassmorphism) ---- */
+        /* ---- info panel ---- */
         #info-panel {{
-            position: absolute;
-            top: 16px;
-            left: 16px;
-            background: rgba(26, 26, 46, 0.75);
-            backdrop-filter: blur(14px);
-            -webkit-backdrop-filter: blur(14px);
-            border: 1px solid rgba(255,255,255,0.12);
-            border-radius: 14px;
-            padding: 20px 22px;
+            width: 100vw;
+            background: #f8f9fa;
+            border-bottom: 1px solid rgba(0,0,0,0.1);
+            padding: 10px 20px;
             z-index: 15;
-            pointer-events: none;
-            color: #e0e0e0;
-            min-width: 240px;
+            color: #334155;
+            display: flex;
+            flex-direction: row;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 15px;
+            box-sizing: border-box;
         }}
+        .header-group {{ display: flex; flex-direction: column; margin-right: 5px; }}
         #info-panel h2 {{
-            font-size: 17px;
-            margin-bottom: 4px;
-            color: #ffffff;
+            font-size: 16px;
+            margin-bottom: 2px;
+            color: #0f172a;
         }}
         #info-panel .subtitle {{
-            font-size: 12px;
-            color: #8e8ea0;
-            margin-bottom: 16px;
+            font-size: 11px;
+            color: #64748b;
+            margin-bottom: 0;
+        }}
+        .legend-group {{
+            display: flex; flex-direction: row; align-items: center; gap: 12px;
+            border-left: 1px solid rgba(0,0,0,0.1); padding-left: 15px;
         }}
         .legend-item {{
             display: flex;
             align-items: center;
-            margin-bottom: 7px;
-            font-size: 13px;
+            font-size: 12px;
             font-weight: 500;
         }}
         .color-box {{
-            width: 16px;
-            height: 16px;
+            width: 14px;
+            height: 14px;
             border-radius: 4px;
-            margin-right: 10px;
+            margin-right: 6px;
             flex-shrink: 0;
         }}
         .bridge-count {{
             display: flex;
             align-items: center;
-            font-size: 13px;
-            margin-bottom: 5px;
+            font-size: 12px;
         }}
         .count-dot {{
             width: 8px;
             height: 8px;
             border-radius: 50%;
-            margin-right: 8px;
+            margin-right: 6px;
             flex-shrink: 0;
         }}
         .section-label {{
@@ -310,14 +319,15 @@ class ComparisonHTMLExporter:
             text-transform: uppercase;
             letter-spacing: 1px;
             color: #8e8ea0;
-            margin: 14px 0 8px 0;
+            margin-right: 8px;
         }}
         .controls-hint {{
-            margin-top: 14px;
-            padding-top: 12px;
-            border-top: 1px solid rgba(255,255,255,0.1);
+            padding-left: 15px;
+            border-left: 1px solid rgba(0,0,0,0.1);
             font-size: 11px;
             color: #6c6c80;
+            display: flex;
+            gap: 10px;
         }}
     </style>
 </head>
@@ -328,23 +338,33 @@ class ComparisonHTMLExporter:
 {toggle_buttons_html}
     </div>
 
-    <!-- ---- 3Dmol viewer ---- -->
-    <div id="viewer-container"></div>
-
-    <!-- ---- Info panel ---- -->
-    <div id="info-panel">
-        <h2>PWIN N-Hop Bridge Comparison</h2>
-        <p class="subtitle">Multi-structure overlay</p>
-
-        <div class="section-label">Structures</div>
-{legend_items_html}
-        <div class="section-label">Bridging Waters</div>
-{bridge_counts_html}
-        <div class="controls-hint">
-            <strong>Left Click:</strong> Rotate<br>
-            <strong>Scroll:</strong> Zoom<br>
-            <strong>Right Click:</strong> Pan
+    <div id="main-content">
+        <!-- ---- Info panel ---- -->
+        <div id="info-panel">
+            <div class="header-group">
+                <h2>PWIN N-Hop Bridge Comparison</h2>
+                <p class="subtitle">Multi-structure overlay</p>
+            </div>
+    
+            <div class="legend-group">
+                <span class="section-label">Structures:</span>
+    {legend_items_html}
+            </div>
+            
+            <div class="legend-group">
+                <span class="section-label">Bridging Waters:</span>
+    {bridge_counts_html}
+            </div>
+            
+            <div class="controls-hint">
+                <span><strong>Left Click:</strong> Rotate</span>
+                <span><strong>Scroll:</strong> Zoom</span>
+                <span><strong>Right Click:</strong> Pan</span>
+            </div>
         </div>
+    
+        <!-- ---- 3Dmol viewer ---- -->
+        <div id="viewer-container"></div>
     </div>
 
     <script>
@@ -358,7 +378,7 @@ class ComparisonHTMLExporter:
         $(document).ready(function() {{
             // 1. Initialise viewer
             viewer = $3Dmol.createViewer("viewer-container", {{
-                backgroundColor: "0x0f0f0f"
+                backgroundColor: "white"
             }});
 
             // 2. Embed PDB data
@@ -488,29 +508,31 @@ def _build_reapply_js(pdb_names, results_by_pdb) -> str:
         # Cartoon (lower opacity to reduce visual noise)
         lines.append(
             f"                viewer.setStyle({{model: {idx}}}, "
-            f"{{cartoon: {{color: '{color}', opacity: 0.2}}}});"
+            f"{{cartoon: {{color: '{color}', opacity: 0.6}}}});"
         )
 
-        # Hide all waters
+        # Hide all waters initially
         lines.append(
             f"                viewer.setStyle("
             f"{{model: {idx}, resn: ['HOH','WAT','TIP3','TIP4','SPC']}}, "
             f"{{cross: {{hidden: true}}}});"
         )
 
-        # Show bridge waters
-        for wlabel in sorted(all_bridges):
-            parsed = ComparisonHTMLExporter._parse_water_label(wlabel)
-            if parsed is None:
-                continue
-            resi = parsed["resi"]
-            chain = parsed["chain"]
-            lines.append(
-                f"                viewer.setStyle("
-                f"{{model: {idx}, resi: {resi}, chain: '{chain}', "
-                f"resn: ['HOH','WAT','TIP3','TIP4','SPC']}}, "
-                f"{{sphere: {{color: '{color}', radius: 0.5}}}});"
-            )
+        # Show bridge waters with size scaling based on Hop depth
+        for h, bset in hop_sets.items():
+            radius = 1.2 if h == 1 else 0.9 if h == 2 else 0.7 if h == 3 else 0.5 if h == 4 else 0.4
+            for wlabel in sorted(bset):
+                parsed = ComparisonHTMLExporter._parse_water_label(wlabel)
+                if parsed is None:
+                    continue
+                resi = parsed["resi"]
+                chain = parsed["chain"]
+                lines.append(
+                    f"                viewer.setStyle("
+                    f"{{model: {idx}, resi: {resi}, chain: '{chain}', "
+                    f"resn: ['HOH','WAT','TIP3','TIP4','SPC']}}, "
+                    f"{{sphere: {{color: '{color}', radius: {radius}}}}});"
+                )
 
         lines.append(guard_close)
 
